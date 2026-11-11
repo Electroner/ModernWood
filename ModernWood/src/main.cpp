@@ -1,4 +1,5 @@
 #include <ModernWood.h>
+#include <Configurator.h>
 
 //#define DEBUG
 
@@ -185,6 +186,7 @@ void loop()
     BleKeyboard bleKeyboard("ModernWood", "Electroner", 100);
     USBHIDKeyboard Keyboard;
     USBHIDMediaKeys MediaKeys; // Must be created before USB.begin() to be part of the HID descriptor
+    USBHIDVendor ConfigChannel; // Channel used by the web configurator (also before USB.begin())
     initKeyboardOutputs(bleKeyboard, Keyboard, MediaKeys);
 
     // Start USB and BLE Keyboards
@@ -199,6 +201,8 @@ void loop()
     }
     Keyboard.begin();
     MediaKeys.begin();
+    ConfigChannel.begin();
+    configuratorInit(ConfigChannel);
     USB.begin();
 
     //Release all keys
@@ -378,6 +382,9 @@ void loop()
 
         // Send the queued Bluetooth reports (they are spaced to not lose any, without blocking)
         bleKeyboard.task();
+
+        // Requests from the web configurator (keymap, layer, macros, settings)
+        configuratorPoll();
 
         // Caps Lock / Num Lock indicators, macro recording and charging
         statusBarUpdate();

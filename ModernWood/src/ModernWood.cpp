@@ -2,6 +2,7 @@
 #include "tusb.h"
 #include "esp32-hal-tinyusb.h"
 #include <Macros.h>
+#include <Configurator.h>
 
 int TiempoDebounce = 8; // Debounce time
 bool SwitchState[KEYBOARDHEIGHT][KEYBOARDWIDTH] = {false};
@@ -52,6 +53,56 @@ static int *getOptionVar(int Menu, int Option)
 		return nullptr;
 	}
 	return SUBMENUS[Menu].vars[Option];
+}
+
+int *getMenuOptionVar(int menu, int option)
+{
+	return getOptionVar(menu, option);
+}
+
+uint8_t setSettingFromConfigurator(int menu, int option, int value)
+{
+	int *var = getOptionVar(menu, option);
+	if (var == nullptr)
+	{
+		return CFG_ERROR;
+	}
+	// Bluetooth is only switched on/off from the keyboard menu
+	if (isVolatileOption(menu, option))
+	{
+		return CFG_READ_ONLY;
+	}
+
+	*var = value;
+	sanitizeUserConfiguration();
+
+	if (SUBMENUS[menu].types[option] == "rgb")
+	{
+		LedsColor.CalculateRGB();
+		LedsColor.rgbToHsv();
+		if (LedsColor.v <= 0.0f || LedsColor.s <= 0.0f)
+		{
+			LedsColor.s = 1.0f;
+			LedsColor.v = 1.0f;
+		}
+	}
+	if (menu == MenuBrightness || menu == MenuConfig)
+	{
+		displayChanged = true;
+	}
+	if (menu == MenuConnection)
+	{
+		connectionChanged = true;
+	}
+	ApplyChanges(menu, option);
+	saveUserConfiguration(menu, option);
+
+	// If that submenu is on the screen, show the new value
+	if (!WorkingAsKeyboard && !InMenu && option_selected == menu)
+	{
+		printSubMenuOptionNumber(tft, option_selected, option_selected_submenu, true);
+	}
+	return CFG_OK;
 }
 
 void loadUserConfiguration(int Menu, int Option, bool OpenConfig)
@@ -1490,6 +1541,9 @@ void ApplyChanges(int Menu, int SubMenu)
 		configurationModernWood.begin("MWConfig", false);
 		configurationModernWood.clear();
 		configurationModernWood.end();
+		// The keymap and the Right Ctrl layer go back to the defaults too (the macros are kept)
+		resetKeymaps();
+		saveKeymaps();
 		// Reset the board
 		ESP.restart();
 	}

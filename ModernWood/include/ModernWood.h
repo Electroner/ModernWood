@@ -6,6 +6,7 @@
 #include <USB.h>
 #include <USBHIDKeyboard.h>
 #include <USBHIDMediaKeys.h>
+#include <USBHIDVendor.h>
 #include <BleKeyboard.h>
 #include <SPI.h>
 #include <TFT_eSPI.h>
@@ -308,6 +309,11 @@ struct SubMenuDef
 };
 #define MENU_COUNT 6
 extern const SubMenuDef SUBMENUS[MENU_COUNT];
+
+// Variable of a menu option (nullptr if it has none) and change of a setting from the web
+// configurator (applied, shown and stored like from the menu). Returns a CFG_* status
+int *getMenuOptionVar(int menu, int option);
+uint8_t setSettingFromConfigurator(int menu, int option, int value);
 
 // Menu language (LanguageMenu): 0 English, 1 Spanish
 enum Languages {LanguageEnglish, LanguageSpanish};

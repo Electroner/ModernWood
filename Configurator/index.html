@@ -1,0 +1,701 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ModernWood Configurator</title>
+<style>
+  :root {
+    --bg: #f6f3ee; --panel: #ffffff; --text: #23201c; --muted: #6f675d; --line: #ddd5ca;
+    --accent: #9a5b2e; --accent-text: #ffffff; --key: #fbf9f6; --key-edge: #cfc5b8;
+    --key-none: #ece6dd; --sel: #e7b98f; --ok: #2f7d32; --err: #b3261e; --chip: #f1ebe3;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #1b1916; --panel: #25221e; --text: #ece6dd; --muted: #a59b8e; --line: #3a352f;
+      --accent: #d08a52; --accent-text: #1b1916; --key: #2e2a25; --key-edge: #4a443c;
+      --key-none: #221f1b; --sel: #7a4f2c; --ok: #7bc47f; --err: #f28b82; --chip: #332e28;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { display: flex; align-items: center; gap: 16px; padding: 16px 24px;
+           border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
+  header h1 { font-size: 18px; margin: 0; letter-spacing: .3px; }
+  #status { color: var(--muted); font-size: 14px; }
+  #status.ok { color: var(--ok); } #status.err { color: var(--err); }
+  button { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--text);
+           padding: 7px 14px; border-radius: 8px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+  button:disabled { opacity: .45; cursor: default; }
+  main { max-width: 1180px; margin: 0 auto; padding: 20px 16px 60px; }
+  nav { display: flex; gap: 4px; margin-bottom: 16px; flex-wrap: wrap; }
+  nav button { border-radius: 8px 8px 0 0; border-bottom: none; }
+  nav button.active { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+  section { display: none; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px; }
+  section.active { display: block; }
+  .hint { color: var(--muted); font-size: 14px; margin: 0 0 14px; }
+  /* Physical layout: keys are placed in key units (u), the unit is calculated from the width */
+  .board-wrap { overflow-x: auto; padding-bottom: 4px; }
+  .board { position: relative; min-width: 760px; }
+  .key { position: absolute; background: var(--key); border: 1px solid var(--key-edge); border-bottom-width: 3px;
+         border-radius: 6px; padding: 2px 3px; font-size: 12px; display: flex; flex-direction: column;
+         justify-content: center; align-items: center; text-align: center; cursor: pointer;
+         line-height: 1.15; overflow: hidden; overflow-wrap: anywhere; }
+  .key:hover { border-color: var(--accent); }
+  .key.none { background: var(--key-none); color: var(--muted); }
+  .key.selected { background: var(--sel); border-color: var(--accent); }
+  .key small { color: var(--muted); font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+  .key.action { font-weight: 600; font-size: 11px; }
+  .key.linked::after { content: "⇄"; position: absolute; top: 1px; right: 4px; font-size: 9px; color: var(--muted); }
+  .key.fixed { cursor: default; background: var(--key-none); color: var(--muted); }
+  .key.fixed:hover { border-color: var(--key-edge); }
+  .key.screen { cursor: default; background: transparent; border: 1px dashed var(--line); color: var(--muted); font-size: 11px; }
+  .editor { margin-top: 16px; padding: 14px; border: 1px dashed var(--line); border-radius: 8px;
+            display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  select, input[type=number] { font: inherit; padding: 6px 8px; border-radius: 7px; border: 1px solid var(--line);
+                               background: var(--key); color: var(--text); }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+  .macro-tabs { display: flex; gap: 6px; margin-bottom: 12px; }
+  .macro-tabs button.active { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+  .events { display: flex; flex-wrap: wrap; gap: 5px; min-height: 44px; padding: 10px;
+            border: 1px solid var(--line); border-radius: 8px; background: var(--key); }
+  .chip { background: var(--chip); border-radius: 6px; padding: 2px 7px; font-size: 13px; white-space: nowrap; }
+  .chip.down::after { content: " ↓"; color: var(--accent); }
+  .chip.up::after { content: " ↑"; color: var(--muted); }
+  .settings { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; }
+  .group { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+  .group h3 { margin: 0 0 8px; font-size: 15px; }
+  .setting { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 0;
+             border-top: 1px solid var(--line); }
+  .setting:first-of-type { border-top: none; }
+  .setting input[type=range] { width: 140px; }
+  .setting .val { min-width: 34px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .note { font-size: 12px; color: var(--muted); }
+  #help { display: none; background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+          padding: 16px 18px; margin-bottom: 16px; }
+  #help.show { display: block; }
+  code, pre { background: var(--chip); border-radius: 5px; padding: 1px 5px; font-size: 13px; }
+  pre { padding: 10px; overflow-x: auto; white-space: pre-wrap; }
+  @media (max-width: 700px) { .key { min-height: 40px; font-size: 10px; } header { padding: 12px 16px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>ModernWood · Configurador</h1>
+  <button id="connect" class="primary">Conectar teclado</button>
+  <span id="status">Sin conectar</span>
+</header>
+
+<main>
+  <div id="help"></div>
+
+  <nav>
+    <button data-tab="keys" class="active">Teclas</button>
+    <button data-tab="layer">Ctrl dcho</button>
+    <button data-tab="macros">Macros</button>
+    <button data-tab="settings">Ajustes</button>
+  </nav>
+
+  <section id="tab-keys" class="active">
+    <p class="hint">Pulsa una tecla y elige qué envía. Los cambios se aplican y se guardan en el teclado al momento. Las teclas con ⇄ (números, Intro y punto del teclado numérico) están conectadas a la tecla equivalente del bloque principal y cambian a la vez.</p>
+    <div class="board-wrap"><div class="board" id="board-keys"></div></div>
+    <div class="editor" id="editor-keys">
+      <span id="editor-keys-label">Selecciona una tecla</span>
+      <select id="select-key" disabled></select>
+      <button id="reset-maps">Restaurar teclas y capa por defecto</button>
+    </div>
+  </section>
+
+  <section id="tab-layer">
+    <p class="hint">Acciones al mantener <b>Ctrl derecho</b> y pulsar otra tecla. Abajo de cada casilla se ve la tecla normal de esa posición.</p>
+    <div class="board-wrap"><div class="board" id="board-layer"></div></div>
+    <div class="editor">
+      <span id="editor-layer-label">Selecciona una tecla</span>
+      <select id="select-action" disabled></select>
+    </div>
+  </section>
+
+  <section id="tab-macros">
+    <p class="hint">Cada macro es una lista de pulsaciones (↓) y liberaciones (↑). Se reproducen con Ctrl dcho + ImpPant / Bloq Despl / Pausa (macros 1 / 2 / 3), o la tecla que les asignes en la capa.</p>
+    <div class="macro-tabs" id="macro-tabs"></div>
+    <div class="events" id="events"></div>
+    <div class="row">
+      <span class="note" id="macro-count"></span>
+    </div>
+    <div class="row">
+      <input id="macro-text" placeholder="Texto (letras, números y espacios)" style="flex:1;min-width:220px;padding:7px 9px;border-radius:7px;border:1px solid var(--line);background:var(--key);color:var(--text);font:inherit">
+      <button id="add-text">Añadir texto</button>
+    </div>
+    <div class="row">
+      <select id="combo-mod"></select>
+      <span>+</span>
+      <select id="combo-key"></select>
+      <button id="add-combo">Añadir tecla / combinación</button>
+    </div>
+    <div class="row">
+      <button id="undo-event">Quitar última</button>
+      <button id="clear-macro">Vaciar</button>
+      <button id="save-macro" class="primary">Guardar macro en el teclado</button>
+    </div>
+  </section>
+
+  <section id="tab-settings">
+    <p class="hint">Los mismos ajustes que el menú de la pantalla. Se aplican y se guardan al momento.</p>
+    <div class="settings" id="settings"></div>
+  </section>
+</main>
+
+<script>
+"use strict";
+
+// ------------------------------------------------------------------ Key codes (Keys.h)
+const KEYS = [
+  [0, "—", "Ninguna"],
+  [177, "Esc"], ...Array.from({length: 12}, (_, i) => [194 + i, "F" + (i + 1)]),
+  ...Array.from({length: 12}, (_, i) => [240 + i, "F" + (i + 13)]),
+  [206, "ImpPant"], [207, "Bloq Despl"], [208, "Pausa"],
+  [96, "º"], ...Array.from({length: 9}, (_, i) => [49 + i, String(i + 1)]), [48, "0"],
+  [45, "'"], [61, "¡"], [8, "Retroceso"], [9, "Tab"],
+  ..."QWERTYUIOP".split("").map(c => [c.toLowerCase().charCodeAt(0), c]),
+  [91, "`"], [93, "+"], [10, "Intro"], [193, "Bloq Mayús"],
+  ..."ASDFGHJKL".split("").map(c => [c.toLowerCase().charCodeAt(0), c]),
+  [59, "Ñ"], [39, "´"], [92, "Ç"], [236, "<"],
+  ..."ZXCVBNM".split("").map(c => [c.toLowerCase().charCodeAt(0), c]),
+  [44, ","], [46, "."], [47, "-"], [32, "Espacio"],
+  [128, "Ctrl izq"], [129, "Shift izq"], [130, "Alt"], [131, "Win"],
+  [132, "Ctrl dcho"], [133, "Shift dcho"], [134, "AltGr"], [237, "Menú"],
+  [209, "Insert"], [212, "Supr"], [210, "Inicio"], [213, "Fin"], [211, "RePág"], [214, "AvPág"],
+  [218, "↑"], [217, "↓"], [216, "←"], [215, "→"],
+  [219, "Bloq Num"], [220, "/ num"], [221, "* num"], [222, "- num"], [223, "+ num"], [224, "Intro num"],
+  ...Array.from({length: 9}, (_, i) => [225 + i, (i + 1) + " num"]), [234, "0 num"], [235, ". num"],
+];
+const KEY_NAME = new Map(KEYS.map(([c, n]) => [c, n]));
+const keyName = c => KEY_NAME.get(c) ?? ("Código " + c);
+const MODIFIERS = [128, 129, 130, 131, 132, 133, 134];
+
+// ------------------------------------------------------------------ Layer actions (Layer.h / MediaKeys.h)
+const ACTIONS = [
+  [0, "Nada"],
+  [1, "Play / Pausa"], [2, "Stop"], [3, "Pista anterior"], [4, "Pista siguiente"],
+  [5, "Silenciar"], [6, "Volumen -"], [7, "Volumen +"], [8, "Calculadora"], [9, "Correo"],
+  [10, "Navegador"], [11, "Mi PC"], [12, "Buscar"], [13, "Web atrás"], [14, "Web parar"],
+  [15, "Favoritos"], [16, "Reproductor"],
+  [0x40, "Grabar macro"], [0x41, "Macro 1"], [0x42, "Macro 2"], [0x43, "Macro 3"],
+];
+const ACTION_NAME = new Map(ACTIONS);
+// Short names that fit in a 1u key
+const ACTION_SHORT = new Map([
+  [1, "Play/ Pausa"], [2, "Stop"], [3, "Anterior"], [4, "Siguiente"], [5, "Silencio"], [6, "Vol −"], [7, "Vol +"],
+  [8, "Calc."], [9, "Correo"], [10, "Web"], [11, "Mi PC"], [12, "Buscar"], [13, "Atrás"], [14, "Parar"],
+  [15, "Favs"], [16, "Reprod."], [0x40, "Grabar"], [0x41, "Macro 1"], [0x42, "Macro 2"], [0x43, "Macro 3"],
+]);
+
+// ------------------------------------------------------------------ Settings (ModernWood.h menus)
+const MENUS = [
+  ["Configuración", ["Activar pantalla", "Activar teclado", "Rebote (ms)", "Idioma"]],
+  ["Brillo", ["Brillo LEDs", "Brillo pantalla"]],
+  ["LEDs", ["Activar LEDs", "Color LEDs", "Modo LEDs", "Velocidad LEDs"]],
+  ["Energía", ["Activar batería", "Ahorro de energía"]],
+  ["Conexión", ["Activar Bluetooth", "Preferir Bluetooth", "Preferir USB", "Dispositivo Bluetooth"]],
+];
+const LED_MODES = ["Color", "Blanco", "Arcoíris", "Reactivo", "Respirar", "Batería"];
+const T = {NONE: 0, BOOL: 1, INT: 2, RGB: 3, LEDMODE: 4, LANGUAGE: 5, BLESLOT: 6};
+
+// ------------------------------------------------------------------ Protocol (Configurator.h)
+const REPORT_ID = 6, SIZE = 63, MAGIC = 0x4D;
+const CMD = {HELLO: 1, GET_ROW: 2, SET_ROW: 3, RESET_MAPS: 4, GET_MACRO: 5, SET_MACRO: 6, GET_MENU: 7, SET_SETTING: 8};
+const STATUS_TEXT = {1: "error", 2: "solo se puede cambiar desde el menú del teclado", 3: "comando desconocido"};
+
+let device = null, info = null;
+let pending = null;
+let queue = Promise.resolve();
+const keymap = [], layer = [];
+const macros = [[], [], []];
+let currentMacro = 0, selKey = null, selLayer = null;
+
+function setStatus(text, cls = "") {
+  const el = document.getElementById("status");
+  el.textContent = text;
+  el.className = cls;
+}
+
+function request(cmd, args = []) {
+  // One request at a time: the keyboard answers each packet with one packet
+  const run = async () => {
+    if (!device) throw new Error("Teclado no conectado");
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const data = new Uint8Array(SIZE);
+      data[0] = MAGIC; data[1] = cmd; data.set(args, 2);
+      const answer = new Promise((resolve, reject) => {
+        pending = {cmd, resolve};
+        setTimeout(() => reject(new Error("timeout")), 1000);
+      });
+      answer.catch(() => {}); // Handled below; avoids "unhandled rejection" if sendReport fails
+      try {
+        await device.sendReport(REPORT_ID, data);
+        const resp = await answer;
+        if (resp[2] !== 0) throw new Error(STATUS_TEXT[resp[2]] || ("error " + resp[2]));
+        return resp;
+      } catch (e) {
+        if (e.message !== "timeout" || attempt === 2) throw e;
+      } finally {
+        pending = null;
+      }
+    }
+  };
+  const p = queue.then(run, run);
+  queue = p.catch(() => {});
+  return p;
+}
+
+function onInput(event) {
+  if (event.reportId !== REPORT_ID || !pending) return;
+  const resp = new Uint8Array(event.data.buffer, event.data.byteOffset, event.data.byteLength);
+  if (resp[0] === MAGIC && resp[1] === pending.cmd) pending.resolve(resp);
+}
+
+const u16 = (b, i) => b[i] | (b[i + 1] << 8);
+const i32 = (b, i) => (b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | (b[i + 3] << 24));
+const le16 = v => [v & 255, (v >> 8) & 255];
+const le32 = v => [v & 255, (v >> 8) & 255, (v >> 16) & 255, (v >> 24) & 255];
+
+// ------------------------------------------------------------------ Connection
+async function connect() {
+  const help = document.getElementById("help");
+  help.classList.remove("show");
+  if (!("hid" in navigator)) {
+    showHelp("Este navegador no tiene WebHID. Abre esta página en <b>Chrome</b> o <b>Edge</b> (escritorio).");
+    return;
+  }
+  try {
+    const found = await navigator.hid.requestDevice({filters: [{vendorId: 0x303a, usagePage: 0xff00}]});
+    if (!found.length) return;
+    device = found[0];
+    if (!device.opened) await device.open();
+    device.addEventListener("inputreport", onInput);
+    setStatus("Leyendo el teclado…");
+    await loadAll();
+    setStatus("Conectado · firmware " + info.version, "ok");
+    document.getElementById("connect").textContent = "Reconectar";
+  } catch (e) {
+    device = null;
+    setStatus("No se pudo conectar: " + e.message, "err");
+    if (/open|access|permission|NotAllowed|Failed to open/i.test(e.message + e.name)) {
+      showHelp(`<b>En Linux</b> Chrome necesita permiso para abrir el teclado. Ejecuta una vez esto en una terminal y vuelve a conectar el cable:
+<pre>echo 'KERNEL=="hidraw*", ATTRS{idVendor}=="303a", MODE="0660", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/99-modernwood-hid.rules && sudo udevadm control --reload-rules && sudo udevadm trigger</pre>`);
+    }
+  }
+}
+
+function showHelp(html) {
+  const help = document.getElementById("help");
+  help.innerHTML = html;
+  help.classList.add("show");
+}
+
+navigator.hid?.addEventListener("disconnect", e => {
+  if (e.device === device) { device = null; setStatus("Teclado desconectado", "err"); }
+});
+
+async function loadAll() {
+  const h = await request(CMD.HELLO);
+  info = {
+    protocol: h[3], rows: h[4], cols: h[5], layerKey: h[6], slots: h[7], macroMax: u16(h, 8),
+    ledModes: h[10], menus: h[11],
+    version: new TextDecoder().decode(h.slice(12)).replace(/\0.*$/s, ""),
+  };
+  for (let r = 0; r < info.rows; r++) {
+    keymap[r] = Array.from((await request(CMD.GET_ROW, [0, r])).slice(5, 5 + info.cols));
+    layer[r] = Array.from((await request(CMD.GET_ROW, [1, r])).slice(5, 5 + info.cols));
+  }
+  for (let s = 0; s < info.slots; s++) macros[s] = await readMacro(s);
+  await loadSettings();
+  renderBoards();
+  renderMacro();
+}
+
+// ------------------------------------------------------------------ Physical layout
+// Factory keymap and layer (Keys.h KEYSKEYBOARD / Layer.h DEFAULT_LAYER), shown before connecting
+const DEFAULT_KEYMAP = [
+  [177,194,195,196,197,198,199,200,201,202,203,204,205,206,207,208],
+  [96,49,50,51,52,53,54,55,56,57,48,45,61,8,210,211],
+  [9,113,119,101,114,116,121,117,105,111,112,91,93,10,213,214],
+  [193,97,115,100,102,103,104,106,107,108,59,39,92,209,0,0],
+  [129,236,122,120,99,118,98,110,109,44,46,47,133,212,218,0],
+  [128,131,130,220,221,222,32,223,132,219,134,0,237,216,217,215],
+];
+const DEFAULT_LAYER = [
+  [0x40,1,2,3,4,5,6,7,8,9,10,11,12,0x41,0x42,0x43],
+  ...Array.from({length: 5}, () => Array(16).fill(0)),
+];
+
+// Every physical key: position (x, y, width, height in key units) and the matrix cell [row, col]
+// it is wired to. "linked": numpad keys wired to the same cell as a key of the main block.
+const LAYOUT = [];
+const add = (x, y, pos, w = 1, h = 1, extra = {}) => LAYOUT.push({x, y, w, h, pos, ...extra});
+const LINKED = {linked: true};
+(() => {
+  // Function row
+  add(0, 0, [0, 0]);
+  for (let i = 0; i < 4; i++) add(2 + i, 0, [0, 1 + i]);
+  for (let i = 0; i < 4; i++) add(6.5 + i, 0, [0, 5 + i]);
+  for (let i = 0; i < 4; i++) add(11 + i, 0, [0, 9 + i]);
+  LAYOUT.push({x: 15.25, y: 0, w: 7.25, h: 1, fixed: "screen"});
+  // Number row
+  for (let i = 0; i < 13; i++) add(i, 1.25, [1, i]);
+  add(13, 1.25, [1, 13], 2);
+  add(15.25, 1.25, [0, 13]); add(16.25, 1.25, [0, 14]); add(17.25, 1.25, [0, 15]);
+  add(18.5, 1.25, [5, 9]); add(19.5, 1.25, [5, 3]); add(20.5, 1.25, [5, 4]); add(21.5, 1.25, [5, 5]);
+  // Q row (ISO Enter)
+  add(0, 2.25, [2, 0], 1.5);
+  for (let i = 0; i < 12; i++) add(1.5 + i, 2.25, [2, 1 + i]);
+  add(13.75, 2.25, [2, 13], 1.25, 2);
+  add(15.25, 2.25, [3, 13]); add(16.25, 2.25, [1, 14]); add(17.25, 2.25, [1, 15]);
+  add(18.5, 2.25, [1, 7], 1, 1, LINKED); add(19.5, 2.25, [1, 8], 1, 1, LINKED); add(20.5, 2.25, [1, 9], 1, 1, LINKED);
+  add(21.5, 2.25, [5, 7], 1, 2);
+  // A row
+  add(0, 3.25, [3, 0], 1.75);
+  for (let i = 0; i < 12; i++) add(1.75 + i, 3.25, [3, 1 + i]);
+  add(15.25, 3.25, [4, 13]); add(16.25, 3.25, [2, 14]); add(17.25, 3.25, [2, 15]);
+  add(18.5, 3.25, [1, 4], 1, 1, LINKED); add(19.5, 3.25, [1, 5], 1, 1, LINKED); add(20.5, 3.25, [1, 6], 1, 1, LINKED);
+  // Shift row
+  add(0, 4.25, [4, 0], 1.25);
+  for (let i = 0; i < 11; i++) add(1.25 + i, 4.25, [4, 1 + i]);
+  add(12.25, 4.25, [4, 12], 2.75);
+  add(16.25, 4.25, [4, 14]);
+  add(18.5, 4.25, [1, 1], 1, 1, LINKED); add(19.5, 4.25, [1, 2], 1, 1, LINKED); add(20.5, 4.25, [1, 3], 1, 1, LINKED);
+  add(21.5, 4.25, [2, 13], 1, 2, LINKED);
+  // Bottom row
+  add(0, 5.25, [5, 0], 1.25); add(1.25, 5.25, [5, 1], 1.25); add(2.5, 5.25, [5, 2], 1.25);
+  add(3.75, 5.25, [5, 6], 6.25);
+  add(10, 5.25, [5, 10], 1.25);
+  LAYOUT.push({x: 11.25, y: 5.25, w: 1.25, h: 1, fixed: "fn"});
+  add(12.5, 5.25, [5, 12], 1.25); add(13.75, 5.25, [5, 8], 1.25);
+  add(15.25, 5.25, [5, 13]); add(16.25, 5.25, [5, 14]); add(17.25, 5.25, [5, 15]);
+  add(18.5, 5.25, [1, 10], 2, 1, LINKED); add(20.5, 5.25, [4, 10], 1, 1, LINKED);
+})();
+const LAYOUT_W = 22.5, LAYOUT_H = 6.25;
+
+// ------------------------------------------------------------------ Keymap / layer
+function renderBoard(board, labelFor, selected, onSelect) {
+  board.innerHTML = "";
+  const unit = Math.max(board.clientWidth, 760) / LAYOUT_W;
+  const gap = 3;
+  board.style.height = (LAYOUT_H * unit) + "px";
+  for (const k of LAYOUT) {
+    const el = document.createElement("div");
+    el.style.left = (k.x * unit + gap / 2) + "px";
+    el.style.top = (k.y * unit + gap / 2) + "px";
+    el.style.width = (k.w * unit - gap) + "px";
+    el.style.height = (k.h * unit - gap) + "px";
+    if (k.fixed === "screen") {
+      el.className = "key screen";
+      el.textContent = "ESP32 · pantalla";
+    } else if (k.fixed === "fn") {
+      el.className = "key fixed";
+      el.innerHTML = "FN<small>pantalla</small>";
+      el.title = "La tecla FN va por su propio pin y siempre abre el menú de la pantalla";
+    } else {
+      const [r, c] = k.pos;
+      const {html, empty, action} = labelFor(r, c);
+      el.className = "key" + (empty ? " none" : "") + (action ? " action" : "") + (k.linked ? " linked" : "")
+        + (selected && selected[0] === r && selected[1] === c ? " selected" : "");
+      el.innerHTML = html;
+      el.title = k.linked ? "Conectada con la misma tecla del bloque principal" : `Matriz: fila ${r + 1}, columna ${c + 1}`;
+      el.onclick = () => onSelect([r, c]);
+    }
+    board.appendChild(el);
+  }
+}
+
+const esc = t => t.replace(/[&<>]/g, ch => ({"&": "&amp;", "<": "&lt;", ">": "&gt;"}[ch]));
+
+function renderBoards() {
+  renderBoard(document.getElementById("board-keys"),
+    (r, c) => ({html: esc(keyName(keymap[r][c])), empty: keymap[r][c] === 0}),
+    selKey, pos => { selKey = pos; renderBoards(); openKeyEditor(); });
+  renderBoard(document.getElementById("board-layer"),
+    (r, c) => {
+      const action = layer[r][c];
+      const name = action ? (ACTION_SHORT.get(action) ?? ACTION_NAME.get(action) ?? "Acción " + action) : "";
+      return {html: `${esc(name)}<small>${esc(keyName(keymap[r][c]))}</small>`, empty: !action, action: !!action};
+    },
+    selLayer, pos => { selLayer = pos; renderBoards(); openLayerEditor(); });
+}
+
+window.addEventListener("resize", () => renderBoards());
+
+function fillSelect(select, items, value) {
+  select.innerHTML = "";
+  for (const [v, name] of items) {
+    const o = document.createElement("option");
+    o.value = v; o.textContent = name;
+    select.appendChild(o);
+  }
+  select.value = value;
+}
+
+function openKeyEditor() {
+  const [r, c] = selKey;
+  document.getElementById("editor-keys-label").textContent = `Posición ${r + 1}·${c + 1}: envía`;
+  const sel = document.getElementById("select-key");
+  sel.disabled = false;
+  fillSelect(sel, KEYS.map(([v, n, d]) => [v, d || n]), keymap[r][c]);
+}
+
+function openLayerEditor() {
+  const [r, c] = selLayer;
+  document.getElementById("editor-layer-label").textContent = `Ctrl dcho + ${keyName(keymap[r][c])}:`;
+  const sel = document.getElementById("select-action");
+  sel.disabled = false;
+  fillSelect(sel, ACTIONS, layer[r][c]);
+}
+
+async function writeRow(map, r) {
+  await request(CMD.SET_ROW, [map, r, ...(map === 0 ? keymap[r] : layer[r])]);
+}
+
+document.getElementById("select-key").onchange = async e => {
+  if (!selKey) return;
+  const [r, c] = selKey, old = keymap[r][c];
+  keymap[r][c] = Number(e.target.value);
+  try { await writeRow(0, r); setStatus("Tecla guardada", "ok"); }
+  catch (err) { keymap[r][c] = old; setStatus("Error: " + err.message, "err"); }
+  renderBoards();
+};
+
+document.getElementById("select-action").onchange = async e => {
+  if (!selLayer) return;
+  const [r, c] = selLayer, old = layer[r][c];
+  layer[r][c] = Number(e.target.value);
+  try { await writeRow(1, r); setStatus("Acción guardada", "ok"); }
+  catch (err) { layer[r][c] = old; setStatus("Error: " + err.message, "err"); }
+  renderBoards();
+};
+
+document.getElementById("reset-maps").onclick = async () => {
+  if (!device || !confirm("¿Volver a la distribución y la capa de Ctrl dcho de fábrica? (las macros se mantienen)")) return;
+  try {
+    await request(CMD.RESET_MAPS);
+    for (let r = 0; r < info.rows; r++) {
+      keymap[r] = Array.from((await request(CMD.GET_ROW, [0, r])).slice(5, 5 + info.cols));
+      layer[r] = Array.from((await request(CMD.GET_ROW, [1, r])).slice(5, 5 + info.cols));
+    }
+    selKey = selLayer = null;
+    renderBoards();
+    setStatus("Teclas restauradas", "ok");
+  } catch (err) { setStatus("Error: " + err.message, "err"); }
+};
+
+// ------------------------------------------------------------------ Macros
+async function readMacro(slot) {
+  const events = [];
+  let first = 0, total = 0;
+  do {
+    const resp = await request(CMD.GET_MACRO, [slot, ...le16(first)]);
+    total = u16(resp, 4);
+    const n = resp[8];
+    for (let i = 0; i < n; i++) events.push({key: resp[9 + 2 * i], down: resp[10 + 2 * i] === 1});
+    first += n;
+    if (n === 0) break;
+  } while (first < total);
+  return events;
+}
+
+async function writeMacro(slot, events) {
+  const perPacket = 27;
+  const total = events.length;
+  let first = 0;
+  do {
+    const chunk = events.slice(first, first + perPacket);
+    const bytes = chunk.flatMap(e => [e.key, e.down ? 1 : 0]);
+    await request(CMD.SET_MACRO, [slot, ...le16(total), ...le16(first), chunk.length, ...bytes]);
+    first += chunk.length;
+  } while (first < total);
+}
+
+function renderMacro() {
+  const tabs = document.getElementById("macro-tabs");
+  tabs.innerHTML = "";
+  for (let s = 0; s < 3; s++) {
+    const b = document.createElement("button");
+    b.textContent = "Macro " + (s + 1);
+    b.className = s === currentMacro ? "active" : "";
+    b.onclick = () => { currentMacro = s; renderMacro(); };
+    tabs.appendChild(b);
+  }
+  const box = document.getElementById("events");
+  box.innerHTML = "";
+  const events = macros[currentMacro];
+  if (!events.length) box.innerHTML = '<span class="note">Vacía</span>';
+  for (const e of events) {
+    const chip = document.createElement("span");
+    chip.className = "chip " + (e.down ? "down" : "up");
+    chip.textContent = keyName(e.key);
+    box.appendChild(chip);
+  }
+  const max = info ? info.macroMax : 128;
+  document.getElementById("macro-count").textContent = `${events.length} / ${max} eventos`;
+}
+
+function pushEvents(list) {
+  const max = info ? info.macroMax : 128;
+  const events = macros[currentMacro];
+  if (events.length + list.length > max) { setStatus(`La macro no puede tener más de ${max} eventos`, "err"); return; }
+  events.push(...list);
+  renderMacro();
+}
+
+const tap = key => [{key, down: true}, {key, down: false}];
+
+document.getElementById("add-text").onclick = () => {
+  const input = document.getElementById("macro-text");
+  const list = [];
+  for (const ch of input.value) {
+    if (/[a-z0-9 ]/.test(ch)) list.push(...tap(ch.charCodeAt(0)));
+    else if (/[A-Z]/.test(ch)) list.push({key: 129, down: true}, ...tap(ch.toLowerCase().charCodeAt(0)), {key: 129, down: false});
+    else if (ch === "ñ") list.push(...tap(59));
+    else if (ch === "Ñ") list.push({key: 129, down: true}, ...tap(59), {key: 129, down: false});
+  }
+  pushEvents(list);
+  input.value = "";
+};
+
+fillSelect(document.getElementById("combo-mod"), [[0, "(sin modificador)"], ...MODIFIERS.map(m => [m, keyName(m)])], 0);
+fillSelect(document.getElementById("combo-key"), KEYS.filter(([c]) => c && !MODIFIERS.includes(c)).map(([v, n]) => [v, n]), 10);
+
+document.getElementById("add-combo").onclick = () => {
+  const mod = Number(document.getElementById("combo-mod").value);
+  const key = Number(document.getElementById("combo-key").value);
+  pushEvents(mod ? [{key: mod, down: true}, ...tap(key), {key: mod, down: false}] : tap(key));
+};
+
+document.getElementById("undo-event").onclick = () => { macros[currentMacro].pop(); renderMacro(); };
+document.getElementById("clear-macro").onclick = () => { macros[currentMacro] = []; renderMacro(); };
+document.getElementById("save-macro").onclick = async () => {
+  try {
+    await writeMacro(currentMacro, macros[currentMacro]);
+    macros[currentMacro] = await readMacro(currentMacro);
+    renderMacro();
+    setStatus(`Macro ${currentMacro + 1} guardada`, "ok");
+  } catch (err) { setStatus("Error: " + err.message, "err"); }
+};
+
+// ------------------------------------------------------------------ Settings
+const rgb565ToHex = v => {
+  const r = ((v >> 11) & 31) << 3, g = ((v >> 5) & 63) << 2, b = (v & 31) << 3;
+  return "#" + [r, g, b].map(x => x.toString(16).padStart(2, "0")).join("");
+};
+const hexToRgb565 = hex => {
+  const n = parseInt(hex.slice(1), 16), r = n >> 16, g = (n >> 8) & 255, b = n & 255;
+  return ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3);
+};
+
+async function loadSettings() {
+  const root = document.getElementById("settings");
+  root.innerHTML = "";
+  for (let m = 0; m < MENUS.length; m++) {
+    const resp = await request(CMD.GET_MENU, [m]);
+    const count = resp[4];
+    const group = document.createElement("div");
+    group.className = "group";
+    group.innerHTML = `<h3>${MENUS[m][0]}</h3>`;
+    for (let o = 0; o < count; o++) {
+      const type = resp[5 + o * 5], value = i32(resp, 6 + o * 5);
+      if (type === T.NONE) continue;
+      group.appendChild(settingControl(m, o, type, value));
+    }
+    root.appendChild(group);
+  }
+}
+
+function settingControl(menu, option, type, value) {
+  const row = document.createElement("label");
+  row.className = "setting";
+  const name = document.createElement("span");
+  name.textContent = MENUS[menu][1][option] ?? `Opción ${option + 1}`;
+  row.appendChild(name);
+  const right = document.createElement("span");
+  right.style.display = "flex"; right.style.alignItems = "center"; right.style.gap = "8px";
+  row.appendChild(right);
+
+  const send = async (v, el) => {
+    try {
+      const resp = await request(CMD.SET_SETTING, [menu, option, ...le32(v)]);
+      setStatus(`${name.textContent}: guardado`, "ok");
+      return i32(resp, 3);
+    } catch (err) {
+      setStatus(`${name.textContent}: ${err.message}`, "err");
+      if (el) el.dataset.failed = "1";
+      return null;
+    }
+  };
+
+  let input;
+  if (type === T.BOOL) {
+    input = document.createElement("input");
+    input.type = "checkbox"; input.checked = !!value;
+    input.onchange = async () => { const v = await send(input.checked ? 1 : 0); if (v !== null) input.checked = !!v; else input.checked = !input.checked; };
+    // Bluetooth is only switched on/off from the keyboard menu (it is never stored)
+    if (menu === 4 && option === 0) {
+      input.disabled = true;
+      const n = document.createElement("span"); n.className = "note"; n.textContent = "solo desde el teclado";
+      right.appendChild(n);
+    }
+  } else if (type === T.INT) {
+    input = document.createElement("input");
+    input.type = "range"; input.min = 0; input.max = 100; input.value = value;
+    const val = document.createElement("span"); val.className = "val"; val.textContent = value;
+    input.oninput = () => { val.textContent = input.value; };
+    input.onchange = async () => { const v = await send(Number(input.value)); if (v !== null) { input.value = v; val.textContent = v; } };
+    right.appendChild(val);
+  } else if (type === T.RGB) {
+    input = document.createElement("input");
+    input.type = "color"; input.value = rgb565ToHex(value);
+    input.onchange = async () => { const v = await send(hexToRgb565(input.value)); if (v !== null) input.value = rgb565ToHex(v); };
+  } else {
+    input = document.createElement("select");
+    const items = type === T.LEDMODE ? LED_MODES.map((n, i) => [i, n])
+                : type === T.LANGUAGE ? [[0, "Inglés"], [1, "Español"]]
+                : type === T.BLESLOT ? [[0, "1"], [1, "2"], [2, "3"]]
+                : [[value, String(value)]];
+    fillSelect(input, items, value);
+    input.onchange = async () => { const v = await send(Number(input.value)); if (v !== null) input.value = v; };
+  }
+  right.appendChild(input);
+  return row;
+}
+
+// ------------------------------------------------------------------ Tabs
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("nav button").forEach(x => x.classList.toggle("active", x === b));
+  document.querySelectorAll("section").forEach(s => s.classList.toggle("active", s.id === "tab-" + b.dataset.tab));
+  renderBoards();
+});
+
+document.getElementById("connect").onclick = connect;
+
+// Before connecting, show the factory layout
+DEFAULT_KEYMAP.forEach((row, r) => { keymap[r] = [...row]; layer[r] = [...DEFAULT_LAYER[r]]; });
+renderBoards();
+
+// Reconnect automatically to a keyboard that was already allowed
+navigator.hid?.getDevices().then(async list => {
+  const known = list.find(d => d.vendorId === 0x303a && d.collections.some(c => c.usagePage === 0xff00));
+  if (!known) { renderMacro(); return; }
+  try {
+    device = known;
+    if (!device.opened) await device.open();
+    device.addEventListener("inputreport", onInput);
+    await loadAll();
+    setStatus("Conectado · firmware " + info.version, "ok");
+    document.getElementById("connect").textContent = "Reconectar";
+  } catch (e) { device = null; setStatus("Sin conectar"); renderMacro(); }
+});
+if (!("hid" in navigator)) renderMacro();
+</script>
+</body>
+</html>

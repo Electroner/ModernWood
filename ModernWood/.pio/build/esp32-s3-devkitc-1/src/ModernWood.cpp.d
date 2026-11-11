@@ -194,7 +194,7 @@
  /home/carloslopez/.platformio/packages/framework-arduinoespressif32/tools/sdk/esp32s3/include/arduino_tinyusb/tinyusb/src/common/tusb_timeout.h \
  /home/carloslopez/.platformio/packages/framework-arduinoespressif32/tools/sdk/esp32s3/include/arduino_tinyusb/tinyusb/src/class/hid/hid_device.h \
  /home/carloslopez/.platformio/packages/framework-arduinoespressif32/tools/sdk/esp32s3/include/arduino_tinyusb/tinyusb/src/class/hid/hid.h \
- include/USBHIDMediaKeys.h include/BleKeyboard.h \
+ include/USBHIDMediaKeys.h include/USBHIDVendor.h include/BleKeyboard.h \
  .pio/libdeps/esp32-s3-devkitc-1/NimBLE-Arduino/src/NimBLECharacteristic.h \
  .pio/libdeps/esp32-s3-devkitc-1/NimBLE-Arduino/src/nimconfig.h \
  .pio/libdeps/esp32-s3-devkitc-1/NimBLE-Arduino/src/nimconfig_rename.h \
@@ -422,4 +422,5 @@
  /home/carloslopez/.platformio/packages/framework-arduinoespressif32/tools/sdk/esp32s3/include/arduino_tinyusb/tinyusb/src/class/vendor/vendor_device.h \
  /home/carloslopez/.platformio/packages/framework-arduinoespressif32/tools/sdk/esp32s3/include/arduino_tinyusb/tinyusb/src/class/dfu/dfu_rt_device.h \
  /home/carloslopez/.platformio/packages/framework-arduinoespressif32/tools/sdk/esp32s3/include/arduino_tinyusb/tinyusb/src/class/dfu/dfu.h \
- /home/carloslopez/.platformio/packages/framework-arduinoespressif32/cores/esp32/esp32-hal-tinyusb.h
+ /home/carloslopez/.platformio/packages/framework-arduinoespressif32/cores/esp32/esp32-hal-tinyusb.h \
+ include/Configurator.h

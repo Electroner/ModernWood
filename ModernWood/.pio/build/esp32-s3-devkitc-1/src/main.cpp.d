@@ -194,7 +194,7 @@
  /home/carloslopez/.platformio/packages/framework-arduinoespressif32/tools/sdk/esp32s3/include/arduino_tinyusb/tinyusb/src/common/tusb_timeout.h \
  /home/carloslopez/.platformio/packages/framework-arduinoespressif32/tools/sdk/esp32s3/include/arduino_tinyusb/tinyusb/src/class/hid/hid_device.h \
  /home/carloslopez/.platformio/packages/framework-arduinoespressif32/tools/sdk/esp32s3/include/arduino_tinyusb/tinyusb/src/class/hid/hid.h \
- include/USBHIDMediaKeys.h include/BleKeyboard.h \
+ include/USBHIDMediaKeys.h include/USBHIDVendor.h include/BleKeyboard.h \
  .pio/libdeps/esp32-s3-devkitc-1/NimBLE-Arduino/src/NimBLECharacteristic.h \
  .pio/libdeps/esp32-s3-devkitc-1/NimBLE-Arduino/src/nimconfig.h \
  .pio/libdeps/esp32-s3-devkitc-1/NimBLE-Arduino/src/nimconfig_rename.h \
@@ -396,4 +396,5 @@
  include/Keys.h include/Layer.h include/MediaKeys.h include/Macros.h \
  include/Images.h include/Extra.h include/customRGB.h \
  /home/carloslopez/.platformio/packages/framework-arduinoespressif32/libraries/Preferences/src/Preferences.h \
- modules/include/ModulesMap.h modules/include/Base.h
+ modules/include/ModulesMap.h modules/include/Base.h \
+ include/Configurator.h
