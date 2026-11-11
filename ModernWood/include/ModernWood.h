@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <USB.h>
 #include <USBHIDKeyboard.h>
+#include <USBHIDMediaKeys.h>
 #include <BleKeyboard.h>
 #include <SPI.h>
 #include <TFT_eSPI.h>
@@ -16,6 +17,8 @@
 #include <NimBLEDevice.h>
 
 #include <Keys.h>
+#include <Layer.h>
+#include <Macros.h>
 #include <Images.h>
 
 #include <Extra.h>
@@ -32,11 +35,14 @@
 extern Preferences configurationModernWood;
 extern bool ChangedConfig;
 
-void loadUserConfiguration(int Menu, int Option);
+void loadUserConfiguration(int Menu, int Option, bool OpenConfig = true);
 void loadUserConfiguration();
 
-void saveUserConfiguration(int Menu, int Option);
+void saveUserConfiguration(int Menu, int Option, bool OpenConfig = true);
 void saveUserConfiguration();
+
+// Clamp loaded values to valid ranges (protects against old/corrupted NVS values)
+void sanitizeUserConfiguration();
 
 // ################################################## LED INDICATOR ##################################################
 
@@ -57,6 +63,21 @@ const float ValueBrightness = 1.0;
 extern int interval;
 extern unsigned long lastUpdateTimeRainbow;
 
+// Leds modes (LedsMode)
+enum LedsModes {LedsModeStatic, LedsModeWhite, LedsModeRainbow, LedsModeReactive, LedsModeBreathing, LedsModeBattery, LedsModeCount};
+
+// Set to true when the static/white leds must be repainted (avoids calling RgbLED.show() every loop)
+extern bool ledsDirty;
+
+// Paint the leds with the configured static color (or clear them if they are disabled)
+void showStaticLedsColor();
+
+// Runs the current leds mode (call it from the main loop)
+void updateLeds();
+
+// Notifies the leds that a key has been pressed (reactive mode)
+void ledsOnKeyPress();
+
 // ################################################## BATTERY ##################################################
 
 #define BATTERY_CHECK //Define if we want to check the battery level
@@ -68,23 +89,31 @@ extern unsigned long lastUpdateTimeRainbow;
 #define BATTERY_DIVIDER_RESISTOR2 1000000
 #define BATTERY_CHECK_INTERVAL 60000 // ms
 
+#define BATTERY_ADC_EMPTY 2296 // Raw ADC reading at 0%
+#define BATTERY_ADC_FULL 2606  // Raw ADC reading at 100%
+#define BATTERY_ADC_SAMPLES 8  // Readings averaged per measurement
+
 extern int BatteryEnabled;
 extern uint8_t volatile batteryLevel;
 extern uint8_t volatile batteryLevelLast;
 extern bool batteryLevelChanged;
+extern bool volatile batteryCheckPending;
 extern portMUX_TYPE timerMux;
 
+// Timer ISR: only flags that a measurement is due (analogRead is not ISR safe)
 void IRAM_ATTR checkBatteryLevel();
+// Reads the ADC and updates batteryLevel (call from the main loop)
+void readBatteryLevel();
 
 //Energy Save Mode
 #define ENERGY_SAVE_MODE_TIME 300 // 5 minutes
 
 extern int EnergySaveMode;
-extern bool goingToSleep;
-extern bool Sleeping;
+extern bool volatile goingToSleep;
+extern bool volatile Sleeping;
 extern bool timerSetupDone;
 extern hw_timer_t *EnergyModetimer;
-extern unsigned long lastKeyPressTime;
+extern unsigned long volatile lastKeyPressTime;
 
 void IRAM_ATTR onKeyPress();
 void setupTimerEnergySave();
@@ -94,10 +123,12 @@ void wakeupHandler();
 
 // ################################################## USB HID ##################################################
 
-#define USB_CHECK
-#define PIN_USB_CONNECTED 2 //Pin used by the tp4056 to indicate that the battery is charging and the USB is connected
+// The USB connection is detected from the USB stack itself (the PC has enumerated the keyboard),
+// so a charger without data lines is not considered a USB connection.
+#define PIN_USB_CONNECTED 2 //Pin of the tp4056 charging indicator (not used to detect the USB host)
 
 extern int BLEEnabled;
+extern int BleDevice; // Bluetooth device slot (0..2), shown as 1..3
 extern int isBLEPreferred;
 extern int isUSBPreferred;
 extern bool connectionChanged; // For changing the display when the connection changes
@@ -106,9 +137,43 @@ extern bool isBluetoothOn;
 extern bool volatile isUSBConnected;
 extern bool volatile isBLEConnected;
 
-void IRAM_ATTR USBConnected();
+// Where the key presses are sent
+enum OutputTarget {OutputNone, OutputUSB, OutputBLE};
+extern OutputTarget activeOutput;
 
-void IRAM_ATTR USBDisconnected();
+// Register the HID devices used to send keys (call once, before using the keyboard)
+void initKeyboardOutputs(BleKeyboard &bleKeyboard, USBHIDKeyboard &Keyboard, USBHIDMediaKeys &MediaKeys);
+
+// Update isUSBConnected / isBLEConnected / activeOutput. Sets connectionChanged when something changes.
+// Rules: if only one link is available it is used. If both are, "Preference Ble" (and not "Preference USB")
+// selects BLE, otherwise USB is used.
+void updateConnectionState();
+
+// Release every key (normal and media) on every output and reset the matrix state
+void releaseAllOutputs();
+
+// Caps Lock / Num Lock state sent by the PC that is receiving the keys (bit0 Num, bit1 Caps)
+uint8_t getHostLeds();
+
+// ################################################## STATUS BAR ##################################################
+// Caps Lock / Num Lock indicators, macro recording and charging (see StatusBar.cpp)
+void statusBarInit();
+void statusBarInvalidate();
+void statusBarUpdate();
+void statusBarDrawBattery();
+
+// USB recovery. When the keyboard stays powered while the PC is off (5V standby on the USB port),
+// it never sees a disconnection and the USB stack may not recover when the PC boots again.
+// In that case the keyboard does a "virtual unplug" (USB soft disconnect + connect).
+#define USB_RECOVERY_ENABLED 0         // 0 = disabled (previous behaviour)
+#define USB_RECOVERY_UNMOUNTED_MS 3000  // Was enumerated and has not been enumerated again for this long
+#define USB_RECOVERY_RETRY_MS 10000     // Time between reconnections while still not enumerated
+#define USB_RECOVERY_KEY_MS 1000        // A key was pressed but USB could not send for this long
+#define USB_RECOVERY_DETACH_MS 300      // Time the keyboard stays "unplugged" so the PC notices it
+#define USB_RECOVERY_MAX_KEY_ATTEMPTS 3 // Failed reconnections (triggered by keys) before restarting the ESP32
+
+// Call it from the main loop
+void usbHealthCheck();
 
 // ################################################## DISPLAY ##################################################
 
@@ -130,6 +195,7 @@ void IRAM_ATTR USBDisconnected();
 
 
 #define DISPLAY_ENABLED
+#define LOGO_TIME_MS 100 // Time the ModernWood logo is shown at startup
 #define DISPLAY_WIDTH 80
 #define DISPLAY_HEIGHT 160
 #define DISPLAY_ROTATION 0
@@ -190,38 +256,64 @@ enum Menus {MenuConfig, MenuBrightness, MenuLeds, MenuEnergy, MenuConnection, Me
 //Size of the Submenus (number of options, the last one is the size of the submenu, and has to be the last one)
 enum SubMenuConfig {_EnableDisplayOption, _EnableKeyboardOption, _DebounceOption, _LanguageMenuOption, SizeSubMenuConfig};
 const String SubMenuConfigText[SizeSubMenuConfig] = {"Enable Display", "Enable Keyboard", "Debounce (ms)", "Language"};
+const String SubMenuConfigTextES[SizeSubMenuConfig] = {"Activar Pantalla", "Activar Teclado", "Rebote (ms)", "Idioma"};
 const String SubMenuConfigKeys[SizeSubMenuConfig] = {"ENADIS", "ENAKEY", "DEBNCE", "LANGUA"};
 const String SubMenuConfigVarType[SizeSubMenuConfig] = {"bool", "bool", "int", "language"};
 extern int* SubMenuConfigVar[SizeSubMenuConfig];
 
 enum SubMenuBrightness {_BrightnessLeds, _BrightnessDisplay, SizeSubMenuBrightness}; 
 const String SubMenuBrightnessText[SizeSubMenuBrightness] = {"Brightness Leds", "Brightness Display"};
+const String SubMenuBrightnessTextES[SizeSubMenuBrightness] = {"Brillo Leds", "Brillo Pantalla"};
 const String SubMenuBrightnessKeys[SizeSubMenuBrightness] = {"BRILED", "BRIDIS"};
 const String SubMenuBrightnessVarType[SizeSubMenuBrightness] = {"int", "int"};
 extern int* SubMenuBrightnessVar[SizeSubMenuBrightness];
 
 enum SubMenuLeds {_EnableLeds, _LedsColor, _LedsMode, _LedsSpeed, SizeSubMenuLeds};
 const String SubMenuLedsText[SizeSubMenuLeds] = {"Enable Leds", "Leds Color", "Leds Mode", "Leds Speed"};
+const String SubMenuLedsTextES[SizeSubMenuLeds] = {"Activar Leds", "Color Leds", "Modo Leds", "Velocidad Leds"};
 const String SubMenuLedsKeys[SizeSubMenuLeds] = {"ENALED", "LEDCOL", "LEDMOD", "LEDSPE"};
-const String SubMenuLedsVarType[SizeSubMenuLeds] = {"bool", "rgb", "int", "int"};
+const String SubMenuLedsVarType[SizeSubMenuLeds] = {"bool", "rgb", "ledmode", "int"};
 extern int* SubMenuLedsVar[SizeSubMenuLeds];
 
 enum SubMenuEnergy {_EnableBattery, _DisplayMode, SizeSubMenuEnergy};
 const String SubMenuEnergyText[SizeSubMenuEnergy] = {"Enable Battery", "Energy Save"};
+const String SubMenuEnergyTextES[SizeSubMenuEnergy] = {"Activar Bateria", "Ahorro Energia"};
 const String SubMenuEnergyKeys[SizeSubMenuEnergy] = {"ENABAT", "ENGSAV"};
 const String SubMenuEnergyVarType[SizeSubMenuEnergy] = {"bool", "bool"};
 extern int* SubMenuEnergyVar[SizeSubMenuEnergy];
 
-enum SubMenuConnection {_EnableBle, _PreferenceBle, _PreferenceUSB, SizeSubMenuConnection};
-const String SubMenuConnectionText[SizeSubMenuConnection] = {"Enable Ble", "Preference Ble", "Preference USB"};
-const String SubMenuConnectionKeys[SizeSubMenuConnection] = {"ENABLE", "PREBLE", "PREUSB"};
-const String SubMenuConnectionVarType[SizeSubMenuConnection] = {"bool", "bool", "bool"};
+// "Enable Ble" is NEVER stored: the keyboard always starts with Bluetooth off and it has to be enabled each time
+enum SubMenuConnection {_EnableBle, _PreferenceBle, _PreferenceUSB, _BleDevice, SizeSubMenuConnection};
+const String SubMenuConnectionText[SizeSubMenuConnection] = {"Enable Ble", "Preference Ble", "Preference USB", "Ble Device"};
+const String SubMenuConnectionTextES[SizeSubMenuConnection] = {"Activar Ble", "Preferir Ble", "Preferir USB", "Dispositivo Ble"};
+const String SubMenuConnectionKeys[SizeSubMenuConnection] = {"ENABLE", "PREBLE", "PREUSB", "BLEDEV"};
+const String SubMenuConnectionVarType[SizeSubMenuConnection] = {"bool", "bool", "bool", "bleslot"};
 extern int* SubMenuConnectionVar[SizeSubMenuConnection];
 
-enum SubMenuInfoHelp {_DefaultConfig, _EspecialMode, _Info, _Help, SizeSubMenuInfoHelp};
-const String SubMenuInfoHelpText[SizeSubMenuInfoHelp] = {"Default Config", "Especial Modes", "Info", "Help"};
-const String SubMenuInfoHelpKeys[SizeSubMenuInfoHelp] = {"DEFCON", "ESPMODE", "KSINFO", "KSHELP"};
-const String SubMenuInfoHelpVarType[SizeSubMenuInfoHelp] = {"none", "none", "none", "none"};
+enum SubMenuInfoHelp {_DefaultConfig, _EspecialMode, _Info, _Help, _UpdateMode, SizeSubMenuInfoHelp};
+const String SubMenuInfoHelpText[SizeSubMenuInfoHelp] = {"Default Config", "Especial Modes", "Info", "Help", "Update Mode"};
+const String SubMenuInfoHelpTextES[SizeSubMenuInfoHelp] = {"Config. Defecto", "Modos Especiales", "Info", "Ayuda", "Modo Actualizar"};
+const String SubMenuInfoHelpKeys[SizeSubMenuInfoHelp] = {"DEFCON", "ESPMODE", "KSINFO", "KSHELP", "UPDATE"};
+const String SubMenuInfoHelpVarType[SizeSubMenuInfoHelp] = {"none", "none", "none", "none", "none"};
+
+// Description of every submenu, indexed by the Menus enum (nullptr vars = nothing to store)
+struct SubMenuDef
+{
+    int size;
+    const String *text;   // English
+    const String *textES; // Spanish
+    const String *keys;
+    const String *types;
+    int **vars;
+};
+#define MENU_COUNT 6
+extern const SubMenuDef SUBMENUS[MENU_COUNT];
+
+// Menu language (LanguageMenu): 0 English, 1 Spanish
+enum Languages {LanguageEnglish, LanguageSpanish};
+static inline bool isSpanish() { return LanguageMenu == LanguageSpanish; }
+// Returns the text in the menu language
+static inline const char *tr(const char *english, const char *spanish) { return isSpanish() ? spanish : english; }
 
 //What are the positions of the keys that control the menu
 #define KeyMenuEnterRow 2 //index
@@ -334,6 +426,9 @@ void ApplyChanges(int Menu, int SubMenu);
 
 // Leds Functions for rainbow effect
 void rainbowEffect(Adafruit_NeoPixel& leds);
+
+//Restart the chip in download (flashing) mode, so a new firmware can be uploaded without the BOOT button
+void enterUpdateMode();
 
 //Exit the special Function Mode (Macros, Media, etc)
 void exitModule();

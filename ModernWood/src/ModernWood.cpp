@@ -1,4 +1,7 @@
 #include <ModernWood.h>
+#include "tusb.h"
+#include "esp32-hal-tinyusb.h"
+#include <Macros.h>
 
 int TiempoDebounce = 8; // Debounce time
 bool SwitchState[KEYBOARDHEIGHT][KEYBOARDWIDTH] = {false};
@@ -21,53 +24,51 @@ int *SubMenuConfigVar[SizeSubMenuConfig] = {&DisplayEnabled, &KeyboardEnabled, &
 int *SubMenuBrightnessVar[SizeSubMenuBrightness] = {&LedsBrightness, &DisplayBrightness};
 int *SubMenuLedsVar[SizeSubMenuLeds] = {&LedsActive, &LedsColor.color, &LedsMode, &LedsSpeed};
 int *SubMenuEnergyVar[SizeSubMenuEnergy] = {&BatteryEnabled, &EnergySaveMode};
-int *SubMenuConnectionVar[SizeSubMenuConnection] = {&BLEEnabled, &isBLEPreferred, &isUSBPreferred};
+int *SubMenuConnectionVar[SizeSubMenuConnection] = {&BLEEnabled, &isBLEPreferred, &isUSBPreferred, &BleDevice};
+
+const SubMenuDef SUBMENUS[MENU_COUNT] = {
+	{SizeSubMenuConfig, SubMenuConfigText, SubMenuConfigTextES, SubMenuConfigKeys, SubMenuConfigVarType, SubMenuConfigVar},
+	{SizeSubMenuBrightness, SubMenuBrightnessText, SubMenuBrightnessTextES, SubMenuBrightnessKeys, SubMenuBrightnessVarType, SubMenuBrightnessVar},
+	{SizeSubMenuLeds, SubMenuLedsText, SubMenuLedsTextES, SubMenuLedsKeys, SubMenuLedsVarType, SubMenuLedsVar},
+	{SizeSubMenuEnergy, SubMenuEnergyText, SubMenuEnergyTextES, SubMenuEnergyKeys, SubMenuEnergyVarType, SubMenuEnergyVar},
+	{SizeSubMenuConnection, SubMenuConnectionText, SubMenuConnectionTextES, SubMenuConnectionKeys, SubMenuConnectionVarType, SubMenuConnectionVar},
+	{SizeSubMenuInfoHelp, SubMenuInfoHelpText, SubMenuInfoHelpTextES, SubMenuInfoHelpKeys, SubMenuInfoHelpVarType, nullptr},
+};
 
 Preferences configurationModernWood = Preferences();
 bool ChangedConfig = false;
 
-void loadUserConfiguration(int Menu, int Option, bool OpenConfig = true)
+// Options that are never stored: Bluetooth must be enabled by hand after every start
+static bool isVolatileOption(int Menu, int Option)
 {
+	return Menu == MenuConnection && Option == _EnableBle;
+}
+
+// Returns the variable linked to a menu option or nullptr if it has none
+static int *getOptionVar(int Menu, int Option)
+{
+	if (Menu < 0 || Menu >= MENU_COUNT || Option < 0 || Option >= SUBMENUS[Menu].size || SUBMENUS[Menu].vars == nullptr)
+	{
+		return nullptr;
+	}
+	return SUBMENUS[Menu].vars[Option];
+}
+
+void loadUserConfiguration(int Menu, int Option, bool OpenConfig)
+{
+	int *var = getOptionVar(Menu, Option);
+	// if the option is not valid we return (keeping default values)
+	if (var == nullptr || isVolatileOption(Menu, Option))
+	{
+		return;
+	}
+
 	if (OpenConfig)
 	{
 		configurationModernWood.begin("MWConfig", false);
 	}
 
-	// if the menu is not valid we return (keeping default values)
-	if (GetSizeSubMenu(Menu) < 1)
-	{
-		return;
-	}
-
-	switch (Menu)
-	{
-	case 0:
-		*SubMenuConfigVar[Option] = configurationModernWood.getInt(SubMenuConfigKeys[Option].c_str(), *SubMenuConfigVar[Option]);
-		break;
-
-	case 1:
-		*SubMenuBrightnessVar[Option] = configurationModernWood.getInt(SubMenuBrightnessKeys[Option].c_str(), *SubMenuBrightnessVar[Option]);
-		break;
-
-	case 2:
-		*SubMenuLedsVar[Option] = configurationModernWood.getInt(SubMenuLedsKeys[Option].c_str(), *SubMenuLedsVar[Option]);
-		break;
-
-	case 3:
-		*SubMenuEnergyVar[Option] = configurationModernWood.getInt(SubMenuEnergyKeys[Option].c_str(), *SubMenuEnergyVar[Option]);
-		break;
-
-	case 4:
-		*SubMenuEnergyVar[Option] = configurationModernWood.getInt(SubMenuEnergyKeys[Option].c_str(), *SubMenuEnergyVar[Option]);
-		break;
-
-	case 5:
-		// No configuration to load
-		break;
-
-	default:
-		break;
-	}
+	*var = configurationModernWood.getInt(SUBMENUS[Menu].keys[Option].c_str(), *var);
 
 	if (OpenConfig)
 	{
@@ -80,7 +81,7 @@ void loadUserConfiguration()
 	configurationModernWood.begin("MWConfig", false);
 
 	// Load all the configuration
-	for (int i = 0; i < 6; i++)
+	for (int i = 0; i < MENU_COUNT; i++)
 	{
 		for (int j = 0; j < GetSizeSubMenu(i); j++)
 		{
@@ -88,39 +89,32 @@ void loadUserConfiguration()
 		}
 	}
 
+	// Remove the Bluetooth state stored by older firmwares, it must always start disabled
+	if (configurationModernWood.isKey(SubMenuConnectionKeys[_EnableBle].c_str()))
+	{
+		configurationModernWood.remove(SubMenuConnectionKeys[_EnableBle].c_str());
+	}
+
 	configurationModernWood.end();
+
+	BLEEnabled = 0;
+	sanitizeUserConfiguration();
 }
 
-void saveUserConfiguration(int Menu, int Option, bool OpenConfig = true)
+void saveUserConfiguration(int Menu, int Option, bool OpenConfig)
 {
+	int *var = getOptionVar(Menu, Option);
+	if (var == nullptr || isVolatileOption(Menu, Option))
+	{
+		return;
+	}
+
 	if (OpenConfig)
 	{
 		configurationModernWood.begin("MWConfig", false);
 	}
 
-	switch (Menu)
-	{
-	case 0:
-		configurationModernWood.putInt(SubMenuConfigKeys[Option].c_str(), *SubMenuConfigVar[Option]);
-		break;
-	case 1:
-		configurationModernWood.putInt(SubMenuBrightnessKeys[Option].c_str(), *SubMenuBrightnessVar[Option]);
-		break;
-	case 2:
-		configurationModernWood.putInt(SubMenuLedsKeys[Option].c_str(), *SubMenuLedsVar[Option]);
-		break;
-	case 3:
-		configurationModernWood.putInt(SubMenuEnergyKeys[Option].c_str(), *SubMenuEnergyVar[Option]);
-		break;
-	case 4:
-		configurationModernWood.putInt(SubMenuEnergyKeys[Option].c_str(), *SubMenuEnergyVar[Option]);
-		break;
-	case 5:
-		// No configuration to save
-		break;
-	default:
-		break;
-	}
+	configurationModernWood.putInt(SUBMENUS[Menu].keys[Option].c_str(), *var);
 
 	if (OpenConfig)
 	{
@@ -133,7 +127,7 @@ void saveUserConfiguration()
 	configurationModernWood.begin("MWConfig", false);
 
 	// Save all the configuration
-	for (int i = 0; i < 6; i++)
+	for (int i = 0; i < MENU_COUNT; i++)
 	{
 		for (int j = 0; j < GetSizeSubMenu(i); j++)
 		{
@@ -142,6 +136,47 @@ void saveUserConfiguration()
 	}
 
 	configurationModernWood.end();
+}
+
+static int clampInt(int value, int minValue, int maxValue)
+{
+	return value < minValue ? minValue : (value > maxValue ? maxValue : value);
+}
+
+void sanitizeUserConfiguration()
+{
+	for (int i = 0; i < MENU_COUNT; i++)
+	{
+		for (int j = 0; j < GetSizeSubMenu(i); j++)
+		{
+			int *var = getOptionVar(i, j);
+			if (var == nullptr)
+			{
+				continue;
+			}
+			const String &type = SUBMENUS[i].types[j];
+			if (type == "bool")
+			{
+				*var = (*var != 0);
+			}
+			else if (type == "int")
+			{
+				*var = clampInt(*var, 0, 100);
+			}
+			else if (type == "ledmode")
+			{
+				*var = clampInt(*var, 0, LedsModeCount - 1);
+			}
+			else if (type == "language")
+			{
+				*var = clampInt(*var, 0, 1);
+			}
+			else if (type == "bleslot")
+			{
+				*var = clampInt(*var, 0, BLE_DEVICE_SLOTS - 1);
+			}
+		}
+	}
 }
 
 // MAIN FUNCTIONS
@@ -156,6 +191,23 @@ int LedsSpeed = 50;
 
 int interval = 250;
 unsigned long lastUpdateTimeRainbow = 0;
+bool ledsDirty = true;
+
+void showStaticLedsColor()
+{
+	float brightness = (*SubMenuBrightnessVar[_BrightnessLeds] / 100.0f);
+	for (int i = 0; i < NUMBER_OF_LEDS; i++)
+	{
+		RgbLED.setPixelColor(i, (int)(LedsColor.r * brightness),
+							 (int)(LedsColor.g * brightness),
+							 (int)(LedsColor.b * brightness));
+	}
+	if (*SubMenuLedsVar[_EnableLeds] == 0)
+	{
+		RgbLED.clear();
+	}
+	RgbLED.show();
+}
 
 // ################################################## BATTERY ##################################################
 
@@ -163,40 +215,45 @@ int BatteryEnabled = 0;
 uint8_t volatile batteryLevel = 100;
 uint8_t volatile batteryLevelLast = 100;
 bool batteryLevelChanged = true;
+bool volatile batteryCheckPending = false;
 portMUX_TYPE timerMux = portMUX_INITIALIZER_UNLOCKED;
 
 // Energy Save Mode
 int EnergySaveMode = 0;
-bool goingToSleep = false;
-bool Sleeping = false;
+bool volatile goingToSleep = false;
+bool volatile Sleeping = false;
 bool timerSetupDone = false;
 hw_timer_t *EnergyModetimer = NULL;
-unsigned long lastKeyPressTime = 0;
+unsigned long volatile lastKeyPressTime = 0;
 
 void IRAM_ATTR checkBatteryLevel()
 {
-	portENTER_CRITICAL_ISR(&timerMux);
-	// We are going to use a voltage divider to measure the battery with a resistance of 1M and another of 1M and the voltage is 4.2V (100%) and 3.7V (0%)
-	// Ranges from 2296 to 2606 (1.85V to 2.1V)
-	batteryLevel = static_cast<int>(map(analogRead(PIN_BATTERY), 2296, 2606, 0.0, 100.0));
+	// analogRead() is not safe inside an ISR, the reading is done in readBatteryLevel() from the loop
+	batteryCheckPending = true;
+}
 
-	// If the battery level is less than 0% set it to 0%
-	if (batteryLevel < 0)
-	{
-		batteryLevel = 0;
-	}
-	// If the battery level is more than 100% set it to 100%
-	if (batteryLevel > 100)
-	{
-		batteryLevel = 100;
-	}
+void readBatteryLevel()
+{
+	batteryCheckPending = false;
 
+	// Voltage divider: 4.2V (100%) to 3.7V (0%) -> raw ADC from BATTERY_ADC_EMPTY to BATTERY_ADC_FULL
+	long raw = 0;
+	for (int i = 0; i < BATTERY_ADC_SAMPLES; i++)
+	{
+		raw += analogRead(PIN_BATTERY);
+	}
+	raw /= BATTERY_ADC_SAMPLES;
+
+	// Computed as a signed value: with an uint8_t a negative result wrapped around and showed 100%
+	long level = map(raw, BATTERY_ADC_EMPTY, BATTERY_ADC_FULL, 0, 100);
+	level = constrain(level, 0, 100);
+
+	batteryLevel = (uint8_t)level;
 	if (batteryLevel != batteryLevelLast)
 	{
 		batteryLevelLast = batteryLevel;
 		batteryLevelChanged = true;
 	}
-	portEXIT_CRITICAL_ISR(&timerMux);
 }
 
 void IRAM_ATTR onKeyPress()
@@ -254,20 +311,13 @@ void wakeupHandler()
 	analogWrite(BLK_SCREEN, (int)(*SubMenuBrightnessVar[_BrightnessDisplay] * 2.55));
 
 	// Turn on the RGB LEDs
-	float brightness = (*SubMenuBrightnessVar[_BrightnessLeds] / 100.0f);
-	for(int i = 0; i < NUMBER_OF_LEDS; i++) {
-        RgbLED.setPixelColor(i, (int)(LedsColor.r * brightness),
-                                (int)(LedsColor.g * brightness),
-                                (int)(LedsColor.b * brightness));
-    }
-	if (*SubMenuLedsVar[_EnableLeds] == 0)
-	{
-		RgbLED.clear();
-	}
-	RgbLED.show();
+	showStaticLedsColor();
+	ledsDirty = true;
 
 	// Turn on flags for the modes
 	connectionChanged = true;
+	statusBarInvalidate();
+	batteryLevelChanged = true;
 
 	// Turn off the power saving mode flag
 	goingToSleep = false;
@@ -276,25 +326,160 @@ void wakeupHandler()
 
 // ################################################## USB HID ##################################################
 
-int BLEEnabled = 0; // 1 if BLE is enabled 0 if not
+int BLEEnabled = 0; // 1 if BLE is enabled 0 if not (never stored, always starts disabled)
+int BleDevice = 0;  // Bluetooth device slot
 int isBLEPreferred = 0;
 int isUSBPreferred = 1;
 bool connectionChanged = false;
 bool isBluetoothOn = false; // To know if the bluetooth is on or off
 
-bool volatile isUSBConnected = true;
+bool volatile isUSBConnected = false;
 bool volatile isBLEConnected = false;
+OutputTarget activeOutput = OutputNone;
 
-// Set the USB and BLE connected flags when Pin <PIN_USB_CONNECTED> is triggered RISSING
-void IRAM_ATTR USBConnected()
+static BleKeyboard *bleOutput = nullptr;
+static USBHIDKeyboard *usbOutput = nullptr;
+static USBHIDMediaKeys *usbMediaOutput = nullptr;
+
+uint8_t getHostLeds()
 {
-	isUSBConnected = true;
+	if (activeOutput == OutputUSB && usbOutput != nullptr)
+	{
+		return usbOutput->getLeds();
+	}
+	if (activeOutput == OutputBLE && bleOutput != nullptr)
+	{
+		return bleOutput->getLeds();
+	}
+	return 0;
 }
 
-// Set the USB and BLE connected flags when Pin <PIN_USB_CONNECTED> is triggered FALLING
-void IRAM_ATTR USBDisconnected()
+void initKeyboardOutputs(BleKeyboard &bleKeyboard, USBHIDKeyboard &Keyboard, USBHIDMediaKeys &MediaKeys)
 {
-	isUSBConnected = false;
+	bleOutput = &bleKeyboard;
+	usbOutput = &Keyboard;
+	usbMediaOutput = &MediaKeys;
+}
+
+// ---------------------------------------------- USB recovery ----------------------------------------------
+
+static bool usbWasEverMounted = false;		   // Only recover a link that has worked before (not a USB charger)
+static unsigned long usbUnmountedSince = 0;	   // 0 = mounted
+static unsigned long usbLastReconnect = 0;
+static unsigned long usbKeyFailedSince = 0;	   // 0 = no key pending to be sent
+static uint8_t usbKeyRecoveryAttempts = 0;
+
+// The same as unplugging and plugging the cable again
+static void usbSoftReconnect()
+{
+	releaseAllOutputs();
+	tud_disconnect();
+	delay(USB_RECOVERY_DETACH_MS);
+	tud_connect();
+	usbLastReconnect = millis();
+}
+
+// A key had to be sent over USB but the PC is not listening (suspended or not ready)
+static void usbKeyNotSent()
+{
+#if !USB_RECOVERY_ENABLED
+	return;
+#endif
+	if (usbKeyFailedSince == 0)
+	{
+		usbKeyFailedSince = millis();
+		if (usbKeyFailedSince == 0)
+		{
+			usbKeyFailedSince = 1;
+		}
+		// If the PC is sleeping and allows it, the key wakes it up (like a normal keyboard)
+		if (tud_suspended())
+		{
+			tud_remote_wakeup();
+		}
+	}
+}
+
+void usbHealthCheck()
+{
+#if !USB_RECOVERY_ENABLED
+	return;
+#endif
+	unsigned long now = millis();
+	bool mounted = tud_mounted();
+
+	if (mounted)
+	{
+		usbWasEverMounted = true;
+		usbUnmountedSince = 0;
+	}
+	else if (usbUnmountedSince == 0)
+	{
+		usbUnmountedSince = now ? now : 1;
+	}
+
+	if (tud_ready())
+	{
+		// Everything works: forget the failures
+		usbKeyFailedSince = 0;
+		usbKeyRecoveryAttempts = 0;
+		return;
+	}
+
+	// 1) The PC rebooted and did not enumerate us again
+	if (usbWasEverMounted && !mounted &&
+		now - usbUnmountedSince > USB_RECOVERY_UNMOUNTED_MS &&
+		now - usbLastReconnect > USB_RECOVERY_RETRY_MS)
+	{
+		usbSoftReconnect();
+		return;
+	}
+
+	// 2) The user is typing but the USB can not send
+	if (usbKeyFailedSince != 0 && now - usbKeyFailedSince > USB_RECOVERY_KEY_MS)
+	{
+		usbKeyFailedSince = 0;
+		if (usbKeyRecoveryAttempts >= USB_RECOVERY_MAX_KEY_ATTEMPTS)
+		{
+			// The USB stack did not recover: restart the keyboard (like unplugging the cable)
+			ESP.restart();
+		}
+		usbKeyRecoveryAttempts++;
+		usbSoftReconnect();
+	}
+}
+
+void updateConnectionState()
+{
+	bool usb = tud_mounted();
+	bool ble = isBluetoothOn && bleOutput != nullptr && bleOutput->isConnected();
+
+	OutputTarget target = OutputNone;
+	if (usb && ble)
+	{
+		target = (isBLEPreferred && !isUSBPreferred) ? OutputBLE : OutputUSB;
+	}
+	else if (usb)
+	{
+		target = OutputUSB;
+	}
+	else if (ble)
+	{
+		target = OutputBLE;
+	}
+
+	if (usb != isUSBConnected || ble != isBLEConnected || target != activeOutput)
+	{
+		// Do not leave keys pressed on the output we are leaving
+		if (target != activeOutput)
+		{
+			releaseAllOutputs();
+		}
+		isUSBConnected = usb;
+		isBLEConnected = ble;
+		activeOutput = target;
+		connectionChanged = true;
+	}
 }
 
 // ################################################## DISPLAY ##################################################
@@ -340,92 +525,325 @@ bool configurationReseted = false; // To know if the configuration has been rese
 
 // ################################################## MODES ##################################################
 
+// Select the column <col> in the 74HC154 demultiplexer
+static inline void selectColumn(int col)
+{
+	digitalWrite(COD0, nums0_15[col][0]);
+	digitalWrite(COD1, nums0_15[col][1]);
+	digitalWrite(COD2, nums0_15[col][2]);
+	digitalWrite(COD3, nums0_15[col][3]);
+	delayMicroseconds(10); // Short delay for signal stabilization
+}
+
 void WorkingInExternalFunctionMode(TFT_eSPI &tft, BleKeyboard &bleKeyboard, USBHIDKeyboard &Keyboard, bool volatile &isBLEConnected, bool volatile &isUSBConnected)
 {
-	bool SwicthFastState;
 	for (int i = 0; i < KEYBOARDWIDTH; i++)
 	{
-		digitalWrite(COD0, nums0_15[i][0]);
-		digitalWrite(COD1, nums0_15[i][1]);
-		digitalWrite(COD2, nums0_15[i][2]);
-		digitalWrite(COD3, nums0_15[i][3]);
+		selectColumn(i);
 		for (int k = 0; k < KEYBOARDHEIGHT; k++)
 		{
-			SwicthFastState = !(digitalRead(ESwitch[k]));
-
 			// If any switch is pressed we set the actualFunctionRow and actualFunctionCol
-			if (SwicthFastState)
+			if (!digitalRead(ESwitch[k]))
 			{
 				actualFunctionRow = k;
 				actualFunctionCol = i;
 
 				// And set the executingCustomFunction to true
 				executingCustomFunction = true;
-
-				// We exit the loop
-				i = KEYBOARDWIDTH;
-				k = KEYBOARDHEIGHT;
+				return;
 			}
 		}
 	}
 }
 
-void WorkingModeKeyboard(TFT_eSPI &tft, BleKeyboard &bleKeyboard, USBHIDKeyboard &Keyboard, bool volatile &isBLEConnected, bool volatile &isUSBConnected)
+// ---------------------------------------------- Key output (USB / BLE) ----------------------------------------------
+
+// ---------------------------------------------- Keymap / layer (editable) ----------------------------------------------
+
+uint8_t KeyMap[KEYBOARDHEIGHT][KEYBOARDWIDTH];
+uint8_t LayerMap[KEYBOARDHEIGHT][KEYBOARDWIDTH];
+
+#define KEYMAPS_NVS_NAMESPACE "MWKeys"
+
+void resetKeymaps()
 {
-	bool SwicthFastState;
-	if (isUSBConnected && !isBLEPreferred)
+	memcpy(KeyMap, KEYSKEYBOARD, sizeof(KeyMap));
+	memcpy(LayerMap, DEFAULT_LAYER, sizeof(LayerMap));
+}
+
+void loadKeymaps()
+{
+	resetKeymaps();
+	Preferences prefs;
+	if (prefs.begin(KEYMAPS_NVS_NAMESPACE, true))
 	{
-		for (int i = 0; i < KEYBOARDWIDTH; i++)
+		if (prefs.getBytesLength("KEYMAP") == sizeof(KeyMap))
 		{
-			digitalWrite(COD0, nums0_15[i][0]);
-			digitalWrite(COD1, nums0_15[i][1]);
-			digitalWrite(COD2, nums0_15[i][2]);
-			digitalWrite(COD3, nums0_15[i][3]);
-			delayMicroseconds(10); // Short delay for signal stabilization
-			for (int k = 0; k < KEYBOARDHEIGHT; k++)
-			{
-				SwicthFastState = !(digitalRead(ESwitch[k]));
-				if (SwicthFastState && !SwitchLastState[k][i] && (millis() - Debounce[k][i]) > TiempoDebounce)
-				{
-					Debounce[k][i] = millis();
-					SwitchLastState[k][i] = SwicthFastState;
-					Keyboard.press(KEYSKEYBOARD[k][i]);
-				}
-				else if (!SwicthFastState && SwitchLastState[k][i] && (millis() - Debounce[k][i]) > TiempoDebounce)
-				{
-					Debounce[k][i] = millis();
-					SwitchLastState[k][i] = SwicthFastState;
-					Keyboard.release(KEYSKEYBOARD[k][i]);
-				}
-				SwitchState[k][i] = SwicthFastState;
-			}
+			prefs.getBytes("KEYMAP", KeyMap, sizeof(KeyMap));
+		}
+		if (prefs.getBytesLength("LAYER") == sizeof(LayerMap))
+		{
+			prefs.getBytes("LAYER", LayerMap, sizeof(LayerMap));
+		}
+		prefs.end();
+	}
+}
+
+void saveKeymaps()
+{
+	Preferences prefs;
+	if (prefs.begin(KEYMAPS_NVS_NAMESPACE, false))
+	{
+		prefs.putBytes("KEYMAP", KeyMap, sizeof(KeyMap));
+		prefs.putBytes("LAYER", LayerMap, sizeof(LayerMap));
+		prefs.end();
+	}
+}
+
+// ---------------------------------------------- Key output (USB / BLE) ----------------------------------------------
+
+// Layer action being run by each matrix position (ACT_NONE if it is sending a normal key)
+static uint8_t ActiveAction[KEYBOARDHEIGHT][KEYBOARDWIDTH] = {{ACT_NONE}};
+static bool layerHeld = false;	 // The layer key is physically pressed
+static bool layerHidden = false; // The layer key has been released towards the PC because a layer action was used
+static bool playingMacro = false;
+
+static void outputPress(uint8_t key)
+{
+	if (macroIsRecording() && !playingMacro)
+	{
+		macroRecordEvent(key, true);
+	}
+
+	if (activeOutput == OutputUSB)
+	{
+		if (!tud_ready())
+		{
+			usbKeyNotSent();
+		}
+		usbOutput->press(key);
+	}
+	else if (activeOutput == OutputBLE)
+	{
+		bleOutput->press(key);
+	}
+}
+
+static void outputRelease(uint8_t key)
+{
+	if (macroIsRecording() && !playingMacro)
+	{
+		macroRecordEvent(key, false);
+	}
+
+	if (activeOutput == OutputUSB)
+	{
+		usbOutput->release(key);
+	}
+	else if (activeOutput == OutputBLE)
+	{
+		bleOutput->release(key);
+	}
+}
+
+static void outputMediaPress(uint8_t media)
+{
+	if (activeOutput == OutputUSB)
+	{
+		if (!tud_ready())
+		{
+			usbKeyNotSent();
+		}
+		usbMediaOutput->press(MEDIA_USB_USAGE[media]);
+	}
+	else if (activeOutput == OutputBLE)
+	{
+		bleOutput->press(MEDIA_BLE_REPORT[media]);
+	}
+}
+
+static void outputMediaRelease(uint8_t media)
+{
+	if (activeOutput == OutputUSB)
+	{
+		// The USB consumer report only holds one usage, releasing clears it
+		usbMediaOutput->release();
+	}
+	else if (activeOutput == OutputBLE)
+	{
+		bleOutput->release(MEDIA_BLE_REPORT[media]);
+	}
+}
+
+// Runs a non media layer action (macros)
+static void runLayerAction(uint8_t action)
+{
+	if (action == ACT_MACRO_RECORD)
+	{
+		if (macroIsRecording())
+		{
+			macroCancelRecording();
+		}
+		else
+		{
+			macroStartRecording();
 		}
 	}
-	else if (!isUSBPreferred && bleKeyboard.isConnected())
+	else if (isMacroSlotAction(action))
+	{
+		uint8_t slot = action - ACT_MACRO_1;
+		if (macroIsRecording())
+		{
+			// Do not keep the layer key in the recording if it ended up pressed+released at the end
+			macroSaveRecording(slot, LAYER_KEY);
+		}
+		else
+		{
+			playingMacro = true;
+			macroPlay(slot, outputPress, outputRelease);
+			playingMacro = false;
+		}
+	}
+}
+
+static void onKeyDown(int row, int col)
+{
+	uint8_t key = KeyMap[row][col];
+	if (key == KEY_NONE)
+	{
+		return;
+	}
+
+	ledsOnKeyPress();
+
+	if (key == LAYER_KEY)
+	{
+		layerHeld = true;
+		layerHidden = false;
+		outputPress(key);
+		return;
+	}
+
+	uint8_t action = LayerMap[row][col];
+	if (layerHeld && action != ACT_NONE)
+	{
+		// Hide the layer key from the PC so it receives "Play" and not "Ctrl + Play"
+		if (!layerHidden)
+		{
+			outputRelease(LAYER_KEY);
+			layerHidden = true;
+		}
+		ActiveAction[row][col] = action;
+		if (isMediaAction(action))
+		{
+			outputMediaPress(action);
+		}
+		else
+		{
+			runLayerAction(action);
+		}
+		return;
+	}
+
+	// Normal key while the layer key is still held after an action: the PC must see the layer key again
+	if (layerHeld && layerHidden)
+	{
+		outputPress(LAYER_KEY);
+		layerHidden = false;
+	}
+	outputPress(key);
+}
+
+static void onKeyUp(int row, int col)
+{
+	uint8_t key = KeyMap[row][col];
+	if (key == KEY_NONE)
+	{
+		return;
+	}
+
+	uint8_t action = ActiveAction[row][col];
+	if (action != ACT_NONE)
+	{
+		if (isMediaAction(action))
+		{
+			outputMediaRelease(action);
+		}
+		ActiveAction[row][col] = ACT_NONE;
+		return;
+	}
+
+	if (key == LAYER_KEY)
+	{
+		if (!layerHidden)
+		{
+			outputRelease(key);
+		}
+		layerHeld = false;
+		layerHidden = false;
+		return;
+	}
+
+	outputRelease(key);
+}
+
+void releaseAllOutputs()
+{
+	if (usbOutput != nullptr)
+	{
+		usbOutput->releaseAll();
+	}
+	if (usbMediaOutput != nullptr && isUSBConnected)
+	{
+		usbMediaOutput->release();
+	}
+	if (bleOutput != nullptr && bleOutput->isConnected())
+	{
+		bleOutput->releaseAll(); // also clears the BLE media keys
+	}
+
+	for (int k = 0; k < KEYBOARDHEIGHT; k++)
 	{
 		for (int i = 0; i < KEYBOARDWIDTH; i++)
 		{
-			digitalWrite(COD0, nums0_15[i][0]);
-			digitalWrite(COD1, nums0_15[i][1]);
-			digitalWrite(COD2, nums0_15[i][2]);
-			digitalWrite(COD3, nums0_15[i][3]);
-			delayMicroseconds(10); // Short delay for signal stabilization
-			for (int k = 0; k < KEYBOARDHEIGHT; k++)
+			SwitchLastState[k][i] = false;
+			ActiveAction[k][i] = ACT_NONE;
+		}
+	}
+	layerHeld = false;
+	layerHidden = false;
+}
+
+void WorkingModeKeyboard(TFT_eSPI &tft, BleKeyboard &bleKeyboard, USBHIDKeyboard &Keyboard, bool volatile &isBLEConnected, bool volatile &isUSBConnected)
+{
+	// "Enable Keyboard" off: the keys are not sent (the FN key and the menu keep working)
+	if (activeOutput == OutputNone || !KeyboardEnabled)
+	{
+		return;
+	}
+
+	for (int i = 0; i < KEYBOARDWIDTH; i++)
+	{
+		selectColumn(i);
+		for (int k = 0; k < KEYBOARDHEIGHT; k++)
+		{
+			bool pressed = !digitalRead(ESwitch[k]);
+			SwitchState[k][i] = pressed;
+
+			if (pressed == SwitchLastState[k][i] || (millis() - Debounce[k][i]) <= (unsigned long)TiempoDebounce)
 			{
-				SwicthFastState = !(digitalRead(ESwitch[k]));
-				if (SwicthFastState && !SwitchLastState[k][i] && (millis() - Debounce[k][i]) > TiempoDebounce)
-				{
-					Debounce[k][i] = millis();
-					SwitchLastState[k][i] = SwicthFastState;
-					bleKeyboard.press(KEYSKEYBOARD[k][i]);
-				}
-				else if (!SwicthFastState && SwitchLastState[k][i] && (millis() - Debounce[k][i]) > TiempoDebounce)
-				{
-					Debounce[k][i] = millis();
-					SwitchLastState[k][i] = SwicthFastState;
-					bleKeyboard.release(KEYSKEYBOARD[k][i]);
-				}
-				SwitchState[k][i] = SwicthFastState;
+				continue;
+			}
+
+			Debounce[k][i] = millis();
+			SwitchLastState[k][i] = pressed;
+			if (pressed)
+			{
+				onKeyDown(k, i);
+			}
+			else
+			{
+				onKeyUp(k, i);
 			}
 		}
 	}
@@ -438,14 +856,10 @@ void WorkingModeDisplay(TFT_eSPI &tft, BleKeyboard &bleKeyboard, USBHIDKeyboard 
 	// Arrow keys
 	for (int i = KeyMenuLeftCol; i < KEYBOARDWIDTH; i++)
 	{
-		digitalWrite(COD0, nums0_15[i][0]);
-		digitalWrite(COD1, nums0_15[i][1]);
-		digitalWrite(COD2, nums0_15[i][2]);
-		digitalWrite(COD3, nums0_15[i][3]);
-		delayMicroseconds(10); // Short delay for signal stabilization
+		selectColumn(i);
 		for (int k = KeyMenuUpRow; k < KEYBOARDHEIGHT; k++)
 		{
-			int auxindex = 0;
+			int auxindex = -1;
 			// Up arrow key
 			if (i == KeyMenuUpCol && k == KeyMenuUpRow)
 			{
@@ -466,6 +880,11 @@ void WorkingModeDisplay(TFT_eSPI &tft, BleKeyboard &bleKeyboard, USBHIDKeyboard 
 			{
 				auxindex = ArrRight;
 			}
+			// Other keys in this block (Del, empty positions) are not menu keys
+			if (auxindex < 0)
+			{
+				continue;
+			}
 
 			SwicthFastState = !(digitalRead(ESwitch[k]));
 			if (SwicthFastState && !KeysPressedConfigLast[auxindex] && (millis() - KeysPressedConfigDebounce[auxindex]) > TiempoDebounce)
@@ -485,11 +904,7 @@ void WorkingModeDisplay(TFT_eSPI &tft, BleKeyboard &bleKeyboard, USBHIDKeyboard 
 	}
 
 	// Enter key
-	digitalWrite(COD0, nums0_15[KeyMenuEnterCol][0]);
-	digitalWrite(COD1, nums0_15[KeyMenuEnterCol][1]);
-	digitalWrite(COD2, nums0_15[KeyMenuEnterCol][2]);
-	digitalWrite(COD3, nums0_15[KeyMenuEnterCol][3]);
-	delayMicroseconds(10); // Short delay for signal stabilization
+	selectColumn(KeyMenuEnterCol);
 	SwicthFastState = !(digitalRead(ESwitch[KeyMenuEnterRow]));
 	if (SwicthFastState && !KeysPressedConfigLast[ArrEnter] && (millis() - KeysPressedConfigDebounce[ArrEnter]) > TiempoDebounce)
 	{
@@ -506,11 +921,7 @@ void WorkingModeDisplay(TFT_eSPI &tft, BleKeyboard &bleKeyboard, USBHIDKeyboard 
 	KeysPressedConfig[ArrEnter] = SwicthFastState;
 
 	// ESC key
-	digitalWrite(COD0, nums0_15[KeyMenuEscCol][0]);
-	digitalWrite(COD1, nums0_15[KeyMenuEscCol][1]);
-	digitalWrite(COD2, nums0_15[KeyMenuEscCol][2]);
-	digitalWrite(COD3, nums0_15[KeyMenuEscCol][3]);
-	delayMicroseconds(10); // Short delay for signal stabilization
+	selectColumn(KeyMenuEscCol);
 	SwicthFastState = !(digitalRead(ESwitch[KeyMenuEscRow]));
 	if (SwicthFastState && !KeysPressedConfigLast[ArrEsc] && (millis() - KeysPressedConfigDebounce[ArrEsc]) > TiempoDebounce)
 	{
@@ -708,210 +1119,37 @@ int printMenuOptionNumber(TFT_eSPI &tft, int _option_selected, bool is_inverted)
 
 int printSubMenuOptionNumber(TFT_eSPI &tft, int _option_selected, int _option_selected_submenu, bool is_inverted)
 {
-	switch (_option_selected)
+	if (_option_selected < 0 || _option_selected >= MENU_COUNT)
 	{
-	case 0:
-		for (int i = 0; i < SizeSubMenuConfig; i++)
+		return _option_selected;
+	}
+
+	const SubMenuDef &menu = SUBMENUS[_option_selected];
+	for (int i = 0; i < menu.size; i++)
+	{
+		// The selected option is printed inverted (white background and black text)
+		bool inverted = (i == _option_selected_submenu && is_inverted);
+		int y = Option_Value_Position_display.y + i * 10;
+		int *var = (menu.vars != nullptr) ? menu.vars[i] : nullptr;
+
+		tft.fillRect(General_Screen_display.x, y, tft.width() - General_Screen_display.x - 2, 7, inverted ? TFT_WHITE : TFT_BLACK);
+		tft.setTextColor(inverted ? TFT_BLACK : TFT_WHITE);
+		tft.setCursor(General_Screen_display.x, y);
+		tft.print(isSpanish() ? menu.textES[i] : menu.text[i]);
+
+		if (menu.types[i] == "rgb" && var != nullptr)
 		{
-			if (i == _option_selected_submenu && is_inverted)
-			{
-				// That option is selected and we need to print it in inverted mode
-				//  Set the cursor in the position of the option and draw a rectangle white and set the text in black
-				tft.fillRect(General_Screen_display.x, Option_Value_Position_display.y + i * 10, tft.width() - General_Screen_display.x - 2, 7, TFT_WHITE);
-				tft.setTextColor(TFT_BLACK);
-				tft.setCursor(General_Screen_display.x, Option_Value_Position_display.y + i * 10);
-				tft.print(SubMenuConfigText[i]);
-
-				tft.setCursor(Option_Value_Position_display.x, Option_Value_Position_display.y + i * 10);
-				tft.print(varToText(SubMenuConfigVarType[i], SubMenuConfigVar[i]));
-				tft.setTextColor(TFT_WHITE);
-			}
-			else
-			{
-				// That option is selected and we need to print it in normal mode
-				//  Set the cursor in the position of the option and draw a rectangle black and set the text in white
-				tft.fillRect(General_Screen_display.x, Option_Value_Position_display.y + i * 10, tft.width() - General_Screen_display.x - 2, 7, TFT_BLACK);
-				tft.setTextColor(TFT_WHITE);
-				tft.setCursor(General_Screen_display.x, Option_Value_Position_display.y + i * 10);
-				tft.print(SubMenuConfigText[i]);
-
-				tft.setCursor(Option_Value_Position_display.x, Option_Value_Position_display.y + i * 10);
-				tft.print(varToText(SubMenuConfigVarType[i], SubMenuConfigVar[i]));
-			}
+			// The color is shown as a rectangle of that color
+			tft.fillRect(Option_Value_Position_display.x, y, tft.width() - Option_Value_Position_display.x - 2, 7, *var);
 		}
-		break;
-
-	case 1:
-		for (int i = 0; i < SizeSubMenuBrightness; i++)
+		else
 		{
-			if (i == _option_selected_submenu && is_inverted)
-			{
-				// That option is selected and we need to print it in inverted mode
-				// Set the cursor in the position of the option and draw a rectangle white and set the text in black
-				tft.fillRect(General_Screen_display.x, Option_Value_Position_display.y + i * 10, tft.width() - General_Screen_display.x - 2, 7, TFT_WHITE);
-				tft.setTextColor(TFT_BLACK);
-				tft.setCursor(General_Screen_display.x, Option_Value_Position_display.y + i * 10);
-				tft.print(SubMenuBrightnessText[i]);
-
-				tft.setCursor(Option_Value_Position_display.x, Option_Value_Position_display.y + i * 10);
-				tft.print(varToText(SubMenuBrightnessVarType[i], SubMenuBrightnessVar[i]));
-				tft.setTextColor(TFT_WHITE);
-			}
-			else
-			{
-				// That option is selected and we need to print it in normal mode
-				// Set the cursor in the position of the option and draw a rectangle black and set the text in white
-				tft.fillRect(General_Screen_display.x, Option_Value_Position_display.y + i * 10, tft.width() - General_Screen_display.x - 2, 7, TFT_BLACK);
-				tft.setTextColor(TFT_WHITE);
-				tft.setCursor(General_Screen_display.x, Option_Value_Position_display.y + i * 10);
-				tft.print(SubMenuBrightnessText[i]);
-
-				tft.setCursor(Option_Value_Position_display.x, Option_Value_Position_display.y + i * 10);
-				tft.print(varToText(SubMenuBrightnessVarType[i], SubMenuBrightnessVar[i]));
-			}
+			// Values are right aligned, so long values (Leds mode names) fit
+			String value = varToText(menu.types[i], var);
+			tft.setCursor(tft.width() - 2 - tft.textWidth(value), y);
+			tft.print(value);
 		}
-		break;
-
-	case 2:
-		for (int i = 0; i < SizeSubMenuLeds; i++)
-		{
-			if (i == _option_selected_submenu && is_inverted)
-			{
-				// That option is selected and we need to print it in inverted mode
-				// Set the cursor in the position of the option and draw a rectangle white and set the text in black
-				tft.fillRect(General_Screen_display.x, Option_Value_Position_display.y + i * 10, tft.width() - General_Screen_display.x - 2, 7, TFT_WHITE);
-				tft.setTextColor(TFT_BLACK);
-				tft.setCursor(General_Screen_display.x, Option_Value_Position_display.y + i * 10);
-				tft.print(SubMenuLedsText[i]);
-
-				tft.setCursor(Option_Value_Position_display.x, Option_Value_Position_display.y + i * 10);
-				if (SubMenuLedsVarType[i] != "rgb")
-				{
-					tft.print(varToText(SubMenuLedsVarType[i], SubMenuLedsVar[i]));
-				}
-				else
-				{
-					tft.fillRect(Option_Value_Position_display.x, Option_Value_Position_display.y + i * 10, tft.width() - Option_Value_Position_display.x - 2, 7, *SubMenuLedsVar[i]);
-				}
-				tft.setTextColor(TFT_WHITE);
-			}
-			else
-			{
-				// That option is selected and we need to print it in normal mode
-				// Set the cursor in the position of the option and draw a rectangle black and set the text in white
-				tft.fillRect(General_Screen_display.x, Option_Value_Position_display.y + i * 10, tft.width() - General_Screen_display.x - 2, 7, TFT_BLACK);
-				tft.setTextColor(TFT_WHITE);
-				tft.setCursor(General_Screen_display.x, Option_Value_Position_display.y + i * 10);
-				tft.print(SubMenuLedsText[i]);
-
-				tft.setCursor(Option_Value_Position_display.x, Option_Value_Position_display.y + i * 10);
-				if (SubMenuLedsVarType[i] != "rgb")
-				{
-					tft.print(varToText(SubMenuLedsVarType[i], SubMenuLedsVar[i]));
-				}
-				else
-				{
-					tft.fillRect(Option_Value_Position_display.x, Option_Value_Position_display.y + i * 10, tft.width() - Option_Value_Position_display.x - 2, 7, *SubMenuLedsVar[i]);
-				}
-			}
-		}
-		break;
-
-	case 3:
-		for (int i = 0; i < SizeSubMenuEnergy; i++)
-		{
-			if (i == _option_selected_submenu && is_inverted)
-			{
-				// That option is selected and we need to print it in inverted mode
-				// Set the cursor in the position of the option and draw a rectangle white and set the text in black
-				tft.fillRect(General_Screen_display.x, Option_Value_Position_display.y + i * 10, tft.width() - General_Screen_display.x - 2, 7, TFT_WHITE);
-				tft.setTextColor(TFT_BLACK);
-				tft.setCursor(General_Screen_display.x, Option_Value_Position_display.y + i * 10);
-				tft.print(SubMenuEnergyText[i]);
-
-				tft.setCursor(Option_Value_Position_display.x, Option_Value_Position_display.y + i * 10);
-				tft.print(varToText(SubMenuEnergyVarType[i], SubMenuEnergyVar[i]));
-				tft.setTextColor(TFT_WHITE);
-			}
-			else
-			{
-				// That option is selected and we need to print it in normal mode
-				// Set the cursor in the position of the option and draw a rectangle black and set the text in white
-				tft.fillRect(General_Screen_display.x, Option_Value_Position_display.y + i * 10, tft.width() - General_Screen_display.x - 2, 7, TFT_BLACK);
-				tft.setTextColor(TFT_WHITE);
-				tft.setCursor(General_Screen_display.x, Option_Value_Position_display.y + i * 10);
-				tft.print(SubMenuEnergyText[i]);
-
-				tft.setCursor(Option_Value_Position_display.x, Option_Value_Position_display.y + i * 10);
-				tft.print(varToText(SubMenuEnergyVarType[i], SubMenuEnergyVar[i]));
-			}
-		}
-		break;
-
-	case 4:
-		for (int i = 0; i < SizeSubMenuConnection; i++)
-		{
-			if (i == _option_selected_submenu && is_inverted)
-			{
-				// That option is selected and we need to print it in inverted mode
-				// Set the cursor in the position of the option and draw a rectangle white and set the text in black
-				tft.fillRect(General_Screen_display.x, Option_Value_Position_display.y + i * 10, tft.width() - General_Screen_display.x - 2, 7, TFT_WHITE);
-				tft.setTextColor(TFT_BLACK);
-				tft.setCursor(General_Screen_display.x, Option_Value_Position_display.y + i * 10);
-				tft.print(SubMenuConnectionText[i]);
-
-				tft.setCursor(Option_Value_Position_display.x, Option_Value_Position_display.y + i * 10);
-				tft.print(varToText(SubMenuConnectionVarType[i], SubMenuConnectionVar[i]));
-				tft.setTextColor(TFT_WHITE);
-			}
-			else
-			{
-				// That option is selected and we need to print it in normal mode
-				// Set the cursor in the position of the option and draw a rectangle black and set the text in white
-				tft.fillRect(General_Screen_display.x, Option_Value_Position_display.y + i * 10, tft.width() - General_Screen_display.x - 2, 7, TFT_BLACK);
-				tft.setTextColor(TFT_WHITE);
-				tft.setCursor(General_Screen_display.x, Option_Value_Position_display.y + i * 10);
-				tft.print(SubMenuConnectionText[i]);
-
-				tft.setCursor(Option_Value_Position_display.x, Option_Value_Position_display.y + i * 10);
-				tft.print(varToText(SubMenuConnectionVarType[i], SubMenuConnectionVar[i]));
-			}
-		}
-		break;
-
-	case 5:
-		for (int i = 0; i < SizeSubMenuInfoHelp; i++)
-		{
-			if (i == _option_selected_submenu && is_inverted)
-			{
-				// That option is selected and we need to print it in inverted mode
-				// Set the cursor in the position of the option and draw a rectangle white and set the text in black
-				tft.fillRect(General_Screen_display.x, Option_Value_Position_display.y + i * 10, tft.width() - General_Screen_display.x - 2, 7, TFT_WHITE);
-				tft.setTextColor(TFT_BLACK);
-				tft.setCursor(General_Screen_display.x, Option_Value_Position_display.y + i * 10);
-				tft.print(SubMenuInfoHelpText[i]);
-
-				tft.setCursor(Option_Value_Position_display.x, Option_Value_Position_display.y + i * 10);
-				tft.print(varToText(SubMenuInfoHelpVarType[i], nullptr));
-				tft.setTextColor(TFT_WHITE);
-			}
-			else
-			{
-				// That option is selected and we need to print it in normal mode
-				// Set the cursor in the position of the option and draw a rectangle black and set the text in white
-				tft.fillRect(General_Screen_display.x, Option_Value_Position_display.y + i * 10, tft.width() - General_Screen_display.x - 2, 7, TFT_BLACK);
-				tft.setTextColor(TFT_WHITE);
-				tft.setCursor(General_Screen_display.x, Option_Value_Position_display.y + i * 10);
-				tft.print(SubMenuInfoHelpText[i]);
-
-				tft.setCursor(Option_Value_Position_display.x, Option_Value_Position_display.y + i * 10);
-				tft.print(varToText(SubMenuInfoHelpVarType[i], nullptr));
-			}
-		}
-		break;
-
-	default:
-		break;
+		tft.setTextColor(TFT_WHITE);
 	}
 
 	return _option_selected;
@@ -1060,17 +1298,26 @@ void printGeneralDisplay(TFT_eSPI &tft)
 String varToText(String varType, int *var)
 {
 	String ret = "";
-	// Check the type of the variable it can be "bool" or "int" or "rgb" or "none"
+	if (varType == "none")
+	{
+		return "+";
+	}
+	if (var == nullptr)
+	{
+		return ret;
+	}
+
+	// Check the type of the variable it can be "bool", "int", "rgb", "ledmode", "language" or "none"
 	if (varType == "bool")
 	{
 		// Check if var is true or false
 		if (*var)
 		{
-			ret = "True";
+			ret = tr("True", "Si");
 		}
 		else
 		{
-			ret = "False";
+			ret = tr("False", "No");
 		}
 	}
 	else if (varType == "int")
@@ -1084,9 +1331,15 @@ String varToText(String varType, int *var)
 		temp.CalculateRGB();
 		ret = String(temp.r) + "," + String(temp.g) + "," + String(temp.b);
 	}
-	else if (varType == "none")
+	else if (varType == "bleslot")
 	{
-		ret = "+";
+		ret = String(*var + 1);
+	}
+	else if (varType == "ledmode")
+	{
+		static const char *names[LedsModeCount] = {"Color", "White", "Rainbow", "Reactive", "Breathing", "Battery"};
+		static const char *namesES[LedsModeCount] = {"Color", "Blanco", "Arcoiris", "Reactivo", "Respirar", "Bateria"};
+		ret = (*var >= 0 && *var < LedsModeCount) ? (isSpanish() ? namesES[*var] : names[*var]) : String(*var);
 	}
 	else if (varType == "language")
 	{
@@ -1106,73 +1359,30 @@ String varToText(String varType, int *var)
 // Returns the size of the submenu depending on the menu selected
 int GetSizeSubMenu(int Menu)
 {
-	int ret = 0;
-	switch (Menu)
+	if (Menu < 0 || Menu >= MENU_COUNT)
 	{
-	case 0:
-		ret = SizeSubMenuConfig;
-		break;
-
-	case 1:
-		ret = SizeSubMenuBrightness;
-		break;
-
-	case 2:
-		ret = SizeSubMenuLeds;
-		break;
-
-	case 3:
-		ret = SizeSubMenuEnergy;
-		break;
-
-	case 4:
-		ret = SizeSubMenuConnection;
-		break;
-
-	case 5:
-		ret = SizeSubMenuInfoHelp;
-		break;
-
-	default:
-		ret = 0;
-		break;
+		return 0;
 	}
-	return ret;
+	return SUBMENUS[Menu].size;
 }
 
 // Function to change the parameters of the configuration
 void ChangeConfig(int Menu, int SubMenu, bool &changed_option_subMenu, bool right)
 {
-	switch (Menu)
+	if (Menu < 0 || Menu >= MENU_COUNT || SubMenu < 0 || SubMenu >= SUBMENUS[Menu].size)
 	{
-	case 0:
-		ChangeVar(SubMenuConfigVarType[SubMenu], SubMenuConfigVar[SubMenu], changed_option_subMenu, right);
-		break;
+		return;
+	}
 
-	case 1:
-		ChangeVar(SubMenuBrightnessVarType[SubMenu], SubMenuBrightnessVar[SubMenu], changed_option_subMenu, right);
+	ChangeVar(SUBMENUS[Menu].types[SubMenu], getOptionVar(Menu, SubMenu), changed_option_subMenu, right);
+
+	if (Menu == MenuBrightness)
+	{
 		displayChanged = true;
-		break;
-
-	case 2:
-		ChangeVar(SubMenuLedsVarType[SubMenu], SubMenuLedsVar[SubMenu], changed_option_subMenu, right);
-		break;
-
-	case 3:
-		ChangeVar(SubMenuEnergyVarType[SubMenu], SubMenuEnergyVar[SubMenu], changed_option_subMenu, right);
-		break;
-
-	case 4:
-		ChangeVar(SubMenuConnectionVarType[SubMenu], SubMenuConnectionVar[SubMenu], changed_option_subMenu, right);
+	}
+	else if (Menu == MenuConnection)
+	{
 		connectionChanged = true;
-		break;
-
-	case 5:
-		ChangeVar(SubMenuInfoHelpVarType[SubMenu], nullptr, changed_option_subMenu, right);
-		break;
-
-	default:
-		break;
 	}
 
 	// Apply the changes
@@ -1181,6 +1391,12 @@ void ChangeConfig(int Menu, int SubMenu, bool &changed_option_subMenu, bool righ
 
 void ChangeVar(String varType, int *var, bool &changed_option_subMenu, bool right)
 {
+	// Options without a variable (Info/Help...) have nothing to change
+	if (var == nullptr)
+	{
+		return;
+	}
+
 	// Bool variable: True to False and False to True
 	if (varType == "bool")
 	{
@@ -1220,13 +1436,27 @@ void ChangeVar(String varType, int *var, bool &changed_option_subMenu, bool righ
 		{
 			// Using HSV
 			LedsColor.h -= 0.01;
-			if (LedsColor.h <= -1.0)
+			if (LedsColor.h < 0.0)
 			{
 				LedsColor.h += 1.0;
 			}
 			LedsColor.hsvToRgb();
 			LedsColor.CalculateColor();
 		}
+		changed_option_subMenu = true;
+	}
+
+	// Bluetooth device slot: 1 / 2 / 3
+	else if (varType == "bleslot")
+	{
+		*var = modulo_p((*var + (right ? 1 : -1)), BLE_DEVICE_SLOTS);
+		changed_option_subMenu = true;
+	}
+
+	// Leds mode: Color / White / Rainbow
+	else if (varType == "ledmode")
+	{
+		*var = modulo_p((*var + (right ? 1 : -1)), LedsModeCount);
 		changed_option_subMenu = true;
 	}
 
@@ -1248,22 +1478,10 @@ void ChangeVar(String varType, int *var, bool &changed_option_subMenu, bool righ
 // Apply the changes of the configuration selected that have been changed
 void ApplyChanges(int Menu, int SubMenu)
 {
-	if ((Menu == 1 && SubMenu == _BrightnessLeds) || (Menu == 2))
+	if ((Menu == MenuBrightness && SubMenu == _BrightnessLeds) || (Menu == MenuLeds))
 	{
-		float brightness = (*SubMenuBrightnessVar[_BrightnessLeds] / 100.0f);
-		for (int i = 0; i < NUMBER_OF_LEDS; i++)
-		{
-			RgbLED.setPixelColor(i, (int)(LedsColor.r * brightness),
-								 (int)(LedsColor.g * brightness),
-								 (int)(LedsColor.b * brightness));
-		}
-		// If led is on
-		if (*SubMenuLedsVar[_EnableLeds] == 0)
-		{
-			RgbLED.clear();
-		}
-
-		RgbLED.show();
+		showStaticLedsColor();
+		ledsDirty = true; // The white mode is repainted from the loop
 	}
 
 	if (Menu == 5 && SubMenu == _DefaultConfig && configurationReseted)
@@ -1278,6 +1496,15 @@ void ApplyChanges(int Menu, int SubMenu)
 	else if (Menu == 5 && SubMenu == _DefaultConfig)
 	{
 		configurationReseted = true;
+	}
+	else if (Menu == MenuInfoHelp && SubMenu == _UpdateMode)
+	{
+		enterUpdateMode();
+	}
+
+	if (Menu == MenuConfig && SubMenu == _EnableKeyboardOption && !KeyboardEnabled)
+	{
+		releaseAllOutputs();
 	}
 }
 
@@ -1300,6 +1527,27 @@ void rainbowEffect(Adafruit_NeoPixel &leds)
 		}
 		leds.show();
 	}
+}
+
+void enterUpdateMode()
+{
+	// Do not leave keys pressed in the PC
+	releaseAllOutputs();
+
+	// Let the user know why the keyboard stops working (RESET button exits this mode)
+	analogWrite(BLK_SCREEN, 255);
+	printGeneralDisplay(tft);
+	tft.setTextColor(TFT_WHITE, TFT_BLACK);
+	tft.setCursor(General_Screen_display.x + 2, General_Screen_display.y + 6);
+	tft.print(tr("UPDATE MODE", "MODO ACTUALIZAR"));
+	tft.setCursor(General_Screen_display.x + 2, General_Screen_display.y + 20);
+	tft.print(tr("Ready to flash via USB", "Listo para flashear"));
+	tft.setCursor(General_Screen_display.x + 2, General_Screen_display.y + 34);
+	tft.print(tr("Press RESET to exit", "RESET para salir"));
+	delay(300);
+
+	// Switch the USB back to the internal USB-Serial-JTAG and reboot into the ROM download mode
+	usb_persist_restart(RESTART_BOOTLOADER);
 }
 
 void exitModule()

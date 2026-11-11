@@ -99,11 +99,49 @@ BleKeyboard::BleKeyboard(std::string deviceName, std::string deviceManufacturer,
     : hid(0)
     , deviceName(std::string(deviceName).substr(0, 15))
     , deviceManufacturer(std::string(deviceManufacturer).substr(0,15))
-    , batteryLevel(batteryLevel) {}
+    , batteryLevel(batteryLevel) {
+  memset(&_keyReport, 0, sizeof(_keyReport));
+  memset(_mediaKeyReport, 0, sizeof(_mediaKeyReport));
+}
+
+void BleKeyboard::setSlot(uint8_t newSlot)
+{
+  if (newSlot < BLE_DEVICE_SLOTS) {
+    slot = newSlot;
+  }
+}
 
 void BleKeyboard::begin(void)
 {
-  BLEDevice::init(deviceName);
+  if (started) {
+    return;
+  }
+
+  // Each slot is a different device for the PC/phone: own name and address, own pairing
+  std::string name = deviceName;
+  if (slot > 0) {
+    name = name.substr(0, 13) + " " + std::to_string(slot + 1);
+  }
+  BLEDevice::init(name);
+
+#if defined(USE_NIMBLE)
+  if (slot == 0) {
+    // Slot 1 keeps the public address, so existing pairings keep working
+    NimBLEDevice::setOwnAddrType(BLE_OWN_ADDR_PUBLIC);
+  } else {
+    // Static random address derived from the public one (2 MSB = 11 as required)
+    uint8_t addr[6];
+    memcpy(addr, NimBLEDevice::getAddress().getNative(), 6);
+    addr[0] ^= (uint8_t)(0x5A * slot);
+    addr[5] |= 0xC0;
+    int rc = ble_hs_id_set_rnd(addr);
+    if (rc == 0) {
+      NimBLEDevice::setOwnAddrType(BLE_OWN_ADDR_RANDOM);
+    } else {
+      ESP_LOGE(LOG_TAG, "ble_hs_id_set_rnd failed: %d", rc);
+    }
+  }
+#endif
   BLEServer* pServer = BLEDevice::createServer();
   pServer->setCallbacks(this);
 
@@ -142,12 +180,29 @@ void BleKeyboard::begin(void)
   advertising->setScanResponse(false);
   advertising->start();
   hid->setBatteryLevel(batteryLevel);
+  started = true;
 
   ESP_LOGD(LOG_TAG, "Advertising started!");
 }
 
+// Stops the BLE completely (it can be started again with begin, no restart needed)
 void BleKeyboard::end(void)
 {
+  if (!started) {
+    return;
+  }
+  clearQueue();
+  connected = false;
+  started = false;
+#if defined(USE_NIMBLE)
+  // Deletes the server, the HID service and the advertising (they are created again in begin)
+  NimBLEDevice::deinit(true);
+#endif
+  hid = 0;
+  inputKeyboard = nullptr;
+  outputKeyboard = nullptr;
+  inputMediaKeys = nullptr;
+  advertising = nullptr;
 }
 
 bool BleKeyboard::isConnected(void) {
@@ -186,30 +241,76 @@ void BleKeyboard::set_version(uint16_t version) {
 	this->version = version; 
 }
 
+void BleKeyboard::clearQueue()
+{
+  queueHead = 0;
+  queueTail = 0;
+}
+
+// Sends the oldest queued report if the minimum time between reports has passed.
+// With wait = true it waits for that time (used only when the queue is full)
+bool BleKeyboard::sendNext(bool wait)
+{
+  if (queueHead == queueTail) {
+    return false;
+  }
+  uint64_t minGapUs = (uint64_t)_delay_ms * 1000;
+  uint64_t now = esp_timer_get_time();
+  if (now - lastSendUs < minGapUs) {
+    if (!wait) {
+      return false;
+    }
+    delay_ms((minGapUs - (now - lastSendUs) + 999) / 1000);
+  }
+
+  QueuedReport &report = queue[queueTail];
+  queueTail = (queueTail + 1) % QUEUE_SIZE;
+  if (connected && started) {
+    if (report.media) {
+      inputMediaKeys->setValue(report.data, sizeof(MediaKeyReport));
+      inputMediaKeys->notify();
+    } else {
+      inputKeyboard->setValue(report.data, sizeof(KeyReportBle));
+      inputKeyboard->notify();
+    }
+  }
+  lastSendUs = esp_timer_get_time();
+  return true;
+}
+
+void BleKeyboard::enqueue(bool media, const uint8_t *data, size_t len)
+{
+  uint8_t next = (queueHead + 1) % QUEUE_SIZE;
+  if (next == queueTail) {
+    // Queue full (a long macro): send the oldest one waiting the needed time
+    sendNext(true);
+  }
+  QueuedReport &report = queue[queueHead];
+  report.media = media ? 1 : 0;
+  memcpy(report.data, data, len);
+  queueHead = next;
+  sendNext(false); // Sent right away when the link is free
+}
+
+void BleKeyboard::task(void)
+{
+  sendNext(false);
+}
+
 void BleKeyboard::sendReport(KeyReportBle* keys)
 {
   if (this->isConnected())
   {
-    this->inputKeyboard->setValue((uint8_t*)keys, sizeof(KeyReportBle));
-    this->inputKeyboard->notify();
-#if defined(USE_NIMBLE)        
-    // vTaskDelay(delayTicks);
-    this->delay_ms(_delay_ms);
-#endif // USE_NIMBLE
-  }	
+    enqueue(false, (uint8_t*)keys, sizeof(KeyReportBle));
+  }
 }
 
 void BleKeyboard::sendReport(MediaKeyReport* keys)
 {
   if (this->isConnected())
   {
-    this->inputMediaKeys->setValue((uint8_t*)keys, sizeof(MediaKeyReport));
-    this->inputMediaKeys->notify();
-#if defined(USE_NIMBLE)        
-    //vTaskDelay(delayTicks);
-    this->delay_ms(_delay_ms);
-#endif // USE_NIMBLE
-  }	
+    enqueue(true, (uint8_t*)keys, sizeof(MediaKeyReport));
+  }
 }
 
 extern
@@ -468,6 +569,7 @@ void BleKeyboard::releaseAll(void)
     _mediaKeyReport[0] = 0;
     _mediaKeyReport[1] = 0;
 	sendReport(&_keyReport);
+	sendReport(&_mediaKeyReport);
 }
 
 size_t BleKeyboard::write(uint8_t c)
@@ -515,6 +617,7 @@ void BleKeyboard::onConnect(BLEServer* pServer) {
 
 void BleKeyboard::onDisconnect(BLEServer* pServer) {
   this->connected = false;
+  clearQueue();
 
 #if !defined(USE_NIMBLE)
 
@@ -529,9 +632,11 @@ void BleKeyboard::onDisconnect(BLEServer* pServer) {
 }
 
 void BleKeyboard::onWrite(BLECharacteristic* me) {
-  uint8_t* value = (uint8_t*)(me->getValue().c_str());
-  (void)value;
-  ESP_LOGI(LOG_TAG, "special keys: %d", *value);
+  std::string value = me->getValue();
+  if (!value.empty()) {
+    _leds = (uint8_t)value[0];
+  }
+  ESP_LOGI(LOG_TAG, "special keys: %d", _leds);
 }
 
 void BleKeyboard::delay_ms(uint64_t ms) {

@@ -28,11 +28,37 @@ ESP_EVENT_DEFINE_BASE(ARDUINO_USB_HID_KEYBOARD_EVENTS);
 esp_err_t arduino_usb_event_post(esp_event_base_t event_base, int32_t event_id, void *event_data, size_t event_data_size, TickType_t ticks_to_wait);
 esp_err_t arduino_usb_event_handler_register_with(esp_event_base_t event_base, int32_t event_id, esp_event_handler_t event_handler, void *event_handler_arg);
 
+// NKRO keyboard: 8 modifier bits + 128 key bits (usages 0x00-0x7F) + LEDs output report
 static const uint8_t report_descriptor[] = {
-    TUD_HID_REPORT_DESC_KEYBOARD(HID_REPORT_ID(HID_REPORT_ID_KEYBOARD))
+    0x05, 0x01,                         // Usage Page (Generic Desktop)
+    0x09, 0x06,                         // Usage (Keyboard)
+    0xA1, 0x01,                         // Collection (Application)
+    0x85, HID_REPORT_ID_KEYBOARD,       //   Report ID
+    0x05, 0x07,                         //   Usage Page (Keyboard/Keypad)
+    0x19, 0xE0,                         //   Usage Minimum (Left Control)
+    0x29, 0xE7,                         //   Usage Maximum (Right GUI)
+    0x15, 0x00,                         //   Logical Minimum (0)
+    0x25, 0x01,                         //   Logical Maximum (1)
+    0x75, 0x01,                         //   Report Size (1)
+    0x95, 0x08,                         //   Report Count (8)
+    0x81, 0x02,                         //   Input (Data, Variable, Absolute) ; modifiers
+    0x19, 0x00,                         //   Usage Minimum (0)
+    0x29, NKRO_KEY_BYTES * 8 - 1,       //   Usage Maximum (127)
+    0x95, NKRO_KEY_BYTES * 8,           //   Report Count (128)
+    0x81, 0x02,                         //   Input (Data, Variable, Absolute) ; key bitmap
+    0x05, 0x08,                         //   Usage Page (LEDs)
+    0x19, 0x01,                         //   Usage Minimum (Num Lock)
+    0x29, 0x05,                         //   Usage Maximum (Kana)
+    0x95, 0x05,                         //   Report Count (5)
+    0x91, 0x02,                         //   Output (Data, Variable, Absolute) ; LEDs
+    0x75, 0x03,                         //   Report Size (3)
+    0x95, 0x01,                         //   Report Count (1)
+    0x91, 0x01,                         //   Output (Constant) ; padding
+    0xC0                                // End Collection
 };
 
 USBHIDKeyboard::USBHIDKeyboard(): hid(){
+    memset(&_keyReport, 0, sizeof(_keyReport));
     static bool initialized = false;
     if(!initialized){
         initialized = true;
@@ -63,21 +89,39 @@ void USBHIDKeyboard::_onOutput(uint8_t report_id, const uint8_t* buffer, uint16_
     if(report_id == HID_REPORT_ID_KEYBOARD){
         arduino_usb_hid_keyboard_event_data_t p;
         p.leds = buffer[0];
+        _leds = buffer[0];
         arduino_usb_event_post(ARDUINO_USB_HID_KEYBOARD_EVENTS, ARDUINO_USB_HID_KEYBOARD_LED_EVENT, &p, sizeof(arduino_usb_hid_keyboard_event_data_t), portMAX_DELAY);
     }
 }
 
+void USBHIDKeyboard::sendNkroReport()
+{
+    hid.SendReport(HID_REPORT_ID_KEYBOARD, &_keyReport, sizeof(_keyReport));
+}
+
+// Sets/clears the bit of a key usage. Returns false if the usage does not fit in the bitmap
+bool USBHIDKeyboard::setKey(uint8_t usage, bool pressed)
+{
+    if (usage == 0 || usage >= NKRO_KEY_BYTES * 8) {
+        return false;
+    }
+    if (pressed) {
+        _keyReport.keys[usage / 8] |= (1 << (usage % 8));
+    } else {
+        _keyReport.keys[usage / 8] &= ~(1 << (usage % 8));
+    }
+    return true;
+}
+
+// Classic 6 keys report, kept for compatibility: it is converted to the NKRO report
 void USBHIDKeyboard::sendReport(KeyReport* keys)
 {
-    hid_keyboard_report_t report;
-    report.reserved = 0;
-    report.modifier = keys->modifiers;
-    if (keys->keys) {
-        memcpy(report.keycode, keys->keys, 6);
-    } else {
-        memset(report.keycode, 0, 6);
+    memset(&_keyReport, 0, sizeof(_keyReport));
+    _keyReport.modifiers = keys->modifiers;
+    for (int i = 0; i < 6; i++) {
+        setKey(keys->keys[i], true);
     }
-    hid.SendReport(HID_REPORT_ID_KEYBOARD, &report, sizeof(report));
+    sendNkroReport();
 }
 
 #define SHIFT 0x80
@@ -219,162 +263,99 @@ const uint8_t _asciimap[128] =
 #define ISO_KEY 0x64
 #define ISO_REPLACEMENT 0x32
 
-size_t USBHIDKeyboard::pressRaw(uint8_t k) 
+size_t USBHIDKeyboard::pressRaw(uint8_t k)
 {
-    uint8_t i;
     if (k >= 0xE0 && k < 0xE8) {
         // it's a modifier key
-        _keyReport.modifiers |= (1<<(k-0x80));
-    } else if (k && k < 0xA5) {
-        // Add k to the key report only if it's not already present
-        // and if there is an empty slot.
-        if (_keyReport.keys[0] != k && _keyReport.keys[1] != k && 
-            _keyReport.keys[2] != k && _keyReport.keys[3] != k &&
-            _keyReport.keys[4] != k && _keyReport.keys[5] != k) {
-            
-            for (i=0; i<6; i++) {
-                if (_keyReport.keys[i] == 0x00) {
-                    _keyReport.keys[i] = k;
-                    break;
-                }
-            }
-            if (i == 6) {
-                return 0;
-            }   
-        }
-    } else {
+        _keyReport.modifiers |= (1<<(k-0xE0));
+    } else if (!setKey(k, true)) {
         //not a modifier and not a key
         return 0;
     }
-    sendReport(&_keyReport);
+    sendNkroReport();
     return 1;
 }
 
-size_t USBHIDKeyboard::releaseRaw(uint8_t k) 
+size_t USBHIDKeyboard::releaseRaw(uint8_t k)
 {
-    uint8_t i;
     if (k >= 0xE0 && k < 0xE8) {
         // it's a modifier key
-        _keyReport.modifiers &= ~(1<<(k-0x80));
-    } else if (k && k < 0xA5) {
-        // Test the key report to see if k is present.  Clear it if it exists.
-        // Check all positions in case the key is present more than once (which it shouldn't be)
-        for (i=0; i<6; i++) {
-            if (0 != k && _keyReport.keys[i] == k) {
-                _keyReport.keys[i] = 0x00;
-            }
-        }
-    } else {
+        _keyReport.modifiers &= ~(1<<(k-0xE0));
+    } else if (!setKey(k, false)) {
         //not a modifier and not a key
         return 0;
     }
-
-    sendReport(&_keyReport);
+    sendNkroReport();
     return 1;
+}
+
+// Converts an Arduino keycode (Keys.h) to a HID usage, updating the modifiers.
+// Returns the usage (0 if it was only a modifier) or -1 if the keycode is not valid
+static int keycodeToUsage(uint8_t k, uint8_t &modifiers, bool pressed)
+{
+	if (k >= 136) {			// it's a non-printing key (not a modifier)
+		return k - 136;
+	} else if (k >= 128) {	// it's a modifier key
+		if (pressed) {
+			modifiers |= (1<<(k-128));
+		} else {
+			modifiers &= ~(1<<(k-128));
+		}
+		return 0;
+	}
+	// it's a printing key
+	uint8_t usage = pgm_read_byte(_asciimap + k);
+	if (!usage) {
+		return -1;
+	}
+	if ((usage & ALT_GR) == ALT_GR) {
+		if (pressed) modifiers |= 0x40; else modifiers &= ~(0x40);   // AltGr = right Alt
+		usage &= 0x3F;
+	} else if ((usage & SHIFT) == SHIFT) {
+		if (pressed) modifiers |= 0x02; else modifiers &= ~(0x02);	// the left shift modifier
+		usage &= 0x7F;
+	}
+	if (usage == ISO_REPLACEMENT) {
+		usage = ISO_KEY;
+	}
+	return usage;
 }
 
 // press() adds the specified key (printing, non-printing, or modifier)
-// to the persistent key report and sends the report.  Because of the way 
-// USB HID works, the host acts like the key remains pressed until we 
+// to the persistent key report and sends the report.  Because of the way
+// USB HID works, the host acts like the key remains pressed until we
 // call release(), releaseAll(), or otherwise clear the report and resend.
 size_t USBHIDKeyboard::press(uint8_t k)
 {
-	uint8_t i;
-	if (k >= 136) {			// it's a non-printing key (not a modifier)
-		k = k - 136;
-	} else if (k >= 128) {	// it's a modifier key
-		_keyReport.modifiers |= (1<<(k-128));
-		k = 0;
-	} else {				// it's a printing key
-		k = pgm_read_byte(_asciimap + k);
-		if (!k) {
-			setWriteError();
-			return 0;
-		}
-		if ((k & ALT_GR) == ALT_GR) {
-			_keyReport.modifiers |= 0x40;   // AltGr = right Alt
-			k &= 0x3F;
-		} else if ((k & SHIFT) == SHIFT) {
-			_keyReport.modifiers |= 0x02;	// the left shift modifier
-			k &= 0x7F;
-		}
-		if (k == ISO_REPLACEMENT) {
-			k = ISO_KEY;
-		}
+	int usage = keycodeToUsage(k, _keyReport.modifiers, true);
+	if (usage < 0 || (usage > 0 && !setKey(usage, true))) {
+		setWriteError();
+		return 0;
 	}
-
-	// Add k to the key report only if it's not already present
-	// and if there is an empty slot.
-	if (_keyReport.keys[0] != k && _keyReport.keys[1] != k &&
-		_keyReport.keys[2] != k && _keyReport.keys[3] != k &&
-		_keyReport.keys[4] != k && _keyReport.keys[5] != k) {
-
-		for (i=0; i<6; i++) {
-			if (_keyReport.keys[i] == 0x00) {
-				_keyReport.keys[i] = k;
-				break;
-			}
-		}
-		if (i == 6) {
-			setWriteError();
-			return 0;
-		}
-	}
-	sendReport(&_keyReport);
+	sendNkroReport();
 	return 1;
 }
 
 // release() takes the specified key out of the persistent key report and
 // sends the report.  This tells the OS the key is no longer pressed and that
 // it shouldn't be repeated any more.
-size_t USBHIDKeyboard::release(uint8_t k) 
+size_t USBHIDKeyboard::release(uint8_t k)
 {
-	uint8_t i;
-	if (k >= 136) {			// it's a non-printing key (not a modifier)
-		k = k - 136;
-	} else if (k >= 128) {	// it's a modifier key
-		_keyReport.modifiers &= ~(1<<(k-128));
-		k = 0;
-	} else {				// it's a printing key
-		k = pgm_read_byte(_asciimap + k);
-		if (!k) {
-			return 0;
-		}
-		if ((k & ALT_GR) == ALT_GR) {
-			_keyReport.modifiers &= ~(0x40);   // AltGr = right Alt
-			k &= 0x3F;
-		} else if ((k & SHIFT) == SHIFT) {
-			_keyReport.modifiers &= ~(0x02);	// the left shift modifier
-			k &= 0x7F;
-		}
-		if (k == ISO_REPLACEMENT) {
-			k = ISO_KEY;
-		}
+	int usage = keycodeToUsage(k, _keyReport.modifiers, false);
+	if (usage < 0) {
+		return 0;
 	}
-
-	// Test the key report to see if k is present.  Clear it if it exists.
-	// Check all positions in case the key is present more than once (which it shouldn't be)
-	for (i=0; i<6; i++) {
-		if (0 != k && _keyReport.keys[i] == k) {
-			_keyReport.keys[i] = 0x00;
-		}
+	if (usage > 0) {
+		setKey(usage, false);
 	}
-
-	sendReport(&_keyReport);
+	sendNkroReport();
 	return 1;
 }
 
-
 void USBHIDKeyboard::releaseAll(void)
 {
-    _keyReport.keys[0] = 0;
-    _keyReport.keys[1] = 0; 
-    _keyReport.keys[2] = 0;
-    _keyReport.keys[3] = 0; 
-    _keyReport.keys[4] = 0;
-    _keyReport.keys[5] = 0; 
-    _keyReport.modifiers = 0;
-    sendReport(&_keyReport);
+    memset(&_keyReport, 0, sizeof(_keyReport));
+    sendNkroReport();
 }
 
 size_t USBHIDKeyboard::write(uint8_t c)

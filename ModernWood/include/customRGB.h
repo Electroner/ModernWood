@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+
 // RGB color struct
 class RGB
 {
@@ -101,8 +103,9 @@ public:
         else
             h = 4 + (rf - gf) / delta;
 
-        h *= 60;
+        // Hue in the range [0, 1) as expected by hsvToRgb()
+        h /= 6.0f;
         if (h < 0)
-            h += 360;
+            h += 1.0f;
     }
 };

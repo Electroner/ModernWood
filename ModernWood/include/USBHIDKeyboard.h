@@ -54,11 +54,23 @@ typedef struct
   uint8_t keys[6];
 } KeyReport;
 
+// N-Key Rollover report: modifiers + one bit per key usage (0x00-0x7F), so any number of keys
+// can be pressed at the same time (the classic report only allows 6)
+#define NKRO_KEY_BYTES 16
+typedef struct
+{
+  uint8_t modifiers;
+  uint8_t keys[NKRO_KEY_BYTES];
+} NkroReport;
+
 class USBHIDKeyboard: public USBHIDDevice, public Print
 {
 private:
     USBHID hid;
-    KeyReport _keyReport;
+    NkroReport _keyReport;
+    volatile uint8_t _leds = 0;
+    bool setKey(uint8_t usage, bool pressed);
+    void sendNkroReport();
 public:
     USBHIDKeyboard(void);
     void begin(void);
@@ -68,7 +80,10 @@ public:
     size_t press(uint8_t k);
     size_t release(uint8_t k);
     void releaseAll(void);
-    void sendReport(KeyReport* keys);
+    void sendReport(KeyReport* keys); // classic 6 keys report (converted to NKRO)
+
+    // Caps Lock / Num Lock... state sent by the PC (bit0 Num, bit1 Caps, bit2 Scroll)
+    uint8_t getLeds(void) { return _leds; }
 
     //raw functions work with TinyUSB's HID_KEY_* macros
     size_t pressRaw(uint8_t k);

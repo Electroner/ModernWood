@@ -15,6 +15,10 @@ void setup()
     loadUserConfiguration();
     configurationModernWood.end();
 
+    // Keymap, Right Ctrl layer and macros (editable from the web configurator)
+    loadKeymaps();
+    loadMacros();
+
 #ifdef DEBUG
     // TEMPERATURE SENSOR ON CHIP
     temp_sensor_config_t temp_sensor = TSENS_CONFIG_DEFAULT();
@@ -44,14 +48,12 @@ void setup()
     timerAlarmWrite(BatteryChecktimer, BATTERY_CHECK_INTERVAL * 1000, true); // 60 seconds interval
     // Enable our timer.
     timerAlarmEnable(BatteryChecktimer);
+
+    // First reading now, instead of waiting for the first timer interrupt
+    readBatteryLevel();
 #endif
 
-    // USB
-#ifdef USB_CHECK
-    pinMode(PIN_USB_CONNECTED, INPUT_PULLUP);
-    attachInterrupt(digitalPinToInterrupt(PIN_USB_CONNECTED), USBConnected, RISING);
-    attachInterrupt(digitalPinToInterrupt(PIN_USB_CONNECTED), USBDisconnected, FALLING);
-#endif
+    // USB: the connection with the PC is detected from the USB stack (see updateConnectionState)
 
     // Keyboard
     pinMode(KEYBOARD_DISPLAY_SWITCH, INPUT_PULLUP);
@@ -71,18 +73,15 @@ void setup()
 
     // Led Configuration
     LedsColor.CalculateRGB(); // Color is in int format from the EEPROM
-    RgbLED.begin();
-    float brightness = (*SubMenuBrightnessVar[_BrightnessLeds] / 100.0f);
-    for(int i = 0; i < NUMBER_OF_LEDS; i++) {
-        RgbLED.setPixelColor(i, (int)(LedsColor.r * brightness),
-                                (int)(LedsColor.g * brightness),
-                                (int)(LedsColor.b * brightness));
-    }
-    if (*SubMenuLedsVar[_EnableLeds] == 0)
+    LedsColor.rgbToHsv();     // So the color menu continues from the saved color
+    if (LedsColor.v <= 0.0f || LedsColor.s <= 0.0f)
     {
-        RgbLED.clear();
+        // Black/grey can not change its hue, start from a saturated color
+        LedsColor.s = 1.0f;
+        LedsColor.v = 1.0f;
     }
-    RgbLED.show();
+    RgbLED.begin();
+    showStaticLedsColor();
 
     // Display
 #ifdef DISPLAY_ENABLED
@@ -101,7 +100,7 @@ void setup()
 
     // Show in the screen the Image of the keyboard icon in the center 80x80 pixels in the Images.h
     tft.pushImage(40, 0, 80, 80, image_Icon, 0);
-    delay(1000);
+    delay(LOGO_TIME_MS);
     tft.fillScreen(TFT_BLACK);
 
     // Draw a line from 0,24 to 160,24
@@ -126,10 +125,6 @@ void setup()
                   KeyboardFN_display_image.height,
                   image_KeyboardFN, 0);
 
-    // Position the cursor in the position 75,22 and print the text "100%"
-    tft.setCursor(BATTERY_LEVEL_X, BATTERY_LEVEL_Y);
-    tft.print("100%");
-
     // Show the image_Battery in the screen int the position 1,127 34x19 pixels
     tft.pushImage(Battery_display_image.x,
                   Battery_display_image.y,
@@ -141,6 +136,9 @@ void setup()
                  Battery_Inside_display_image.y,
                  Battery_Inside_display_image.width,
                  Battery_Inside_display_image.height, TFT_GREEN);
+
+    // Caps Lock / Num Lock indicators (where the battery % was), macro REC and charging bolt
+    statusBarInit();
 
     // MENU
     // configuration icons
@@ -186,8 +184,11 @@ void loop()
     // Keyboards USB/BLE
     BleKeyboard bleKeyboard("ModernWood", "Electroner", 100);
     USBHIDKeyboard Keyboard;
+    USBHIDMediaKeys MediaKeys; // Must be created before USB.begin() to be part of the HID descriptor
+    initKeyboardOutputs(bleKeyboard, Keyboard, MediaKeys);
 
     // Start USB and BLE Keyboards
+    bleKeyboard.setSlot(BleDevice);
     if (BLEEnabled)
     {
         bleKeyboard.begin();
@@ -197,6 +198,7 @@ void loop()
 #endif
     }
     Keyboard.begin();
+    MediaKeys.begin();
     USB.begin();
 
     //Release all keys
@@ -250,22 +252,22 @@ void loop()
             Serial.print("Read from serial: ");
             Serial.println(c);
         }
-        // wasd -> ARRIBA ABAJO DERECHA IZQUIERDA
-        // Espace -> Enter
-        // E -> Escape
-        // Q -> MODO ESPECIAL
+        // Serial commands to test without the keyboard:
+        //   f -> FN (keyboard/display mode)   e -> Esc   n -> Enter
+        //   8/2/4/6 -> Up/Down/Left/Right     b/B -> battery -/+
+        //   p -> send Play/Pause (media key)
         switch (c)
         {
-        case '1':
+        case 'f':
             WorkingAsKeyboard = !WorkingAsKeyboard;
             interrupted_FN = true;
             break;
 
-        case '0':
+        case 'e':
             MenuPressed[ArrEsc] = true;
             break;
 
-        case '5':
+        case 'n':
             MenuPressed[ArrEnter] = true;
             break;
 
@@ -285,41 +287,26 @@ void loop()
             MenuPressed[ArrRight] = true;
             break;
 
-        case '1':
-            batteryLevel--;
+        case 'b':
+            batteryLevel = batteryLevel > 0 ? batteryLevel - 1 : 0;
             batteryLevelChanged = true;
             break;
-
-        case '2':
-            batteryLevel++;
-            batteryLevelChanged = true;
-            break;
-
-        case '3':
-            connectionChanged = true;
-            isUSBPreferred = !isUSBPreferred;
-            isBLEPreferred = !isBLEPreferred;
-            break;
-
-        case '4':
-            connectionChanged = true;
-            isBLEConnected = !isBLEConnected;
-            break;
-
-        case '5':
-            bleKeyboard.write
-
-        case ' ':
-            bleKeyboard.write(KEY_ESPACIO);
-
-        case 'A':
-            bleKeyboard.write(KEY_A);
 
         case 'B':
-            bleKeyboard.write(KEY_B);
+            batteryLevel = batteryLevel < 100 ? batteryLevel + 1 : 100;
+            batteryLevelChanged = true;
+            break;
 
-        case 'C':
-            bleKeyboard.write(KEY_C);
+        case 'p':
+            if (activeOutput == OutputUSB)
+            {
+                MediaKeys.write(MEDIA_USB_USAGE[MEDIA_PLAY_PAUSE]);
+            }
+            else if (activeOutput == OutputBLE)
+            {
+                bleKeyboard.write(MEDIA_BLE_REPORT[MEDIA_PLAY_PAUSE]);
+            }
+            break;
 
         default:
             break;
@@ -367,107 +354,37 @@ void loop()
         }
 
         // Battery logic to update the battery level
+#ifdef BATTERY_CHECK
+        if (batteryCheckPending)
+        {
+            readBatteryLevel();
+        }
+#endif
         if (batteryLevelChanged && BatteryEnabled && !Sleeping)
         {
-#ifdef DEBUG
-            // If the battery level is less than 0% set it to 0%
-            if (batteryLevel < 0)
-            {
-                batteryLevel = 0;
-            }
-            // If the battery level is more than 100% set it to 100%
-            if (batteryLevel > 100)
-            {
-                batteryLevel = 100;
-            }
-#endif
-
-            tft.setFreeFont(&FreeSansBold9pt7b); // Altura de la fuente 12
-            tft.setTextColor(TFT_WHITE);
-
-            // Print black the battery level in the screen and the percentage
-            tft.fillRect(Battery_Inside_display_image.x,
-                         Battery_Inside_display_image.y,
-                         Battery_Inside_display_image.width,
-                         Battery_Inside_display_image.height, TFT_BLACK);
-            tft.fillRect(BATTERY_LEVEL_X,
-                         BATTERY_LEVEL_Y - BATTERY_LEVEL_HEIGHT - 1,
-                         BATTERY_LEVEL_WIDTH,
-                         BATTERY_LEVEL_HEIGHT + 2, TFT_BLACK);
-
-            tft.setCursor(BATTERY_LEVEL_X, BATTERY_LEVEL_Y);
-            if (batteryLevel == 100)
-            {
-                tft.print(String(batteryLevel) + "%");
-            }
-            else if (batteryLevel < 100 && batteryLevel >= 10)
-            {
-                tft.print(String(batteryLevel) + " %");
-            }
-            else if (batteryLevel < 10)
-            {
-                tft.print(String(batteryLevel) + "  %");
-            }
+            statusBarDrawBattery();
             batteryLevelChanged = false;
-
-            // Print black rectangle to erase the battery level
-            tft.fillRect(Battery_Inside_display_image.x,
-                         Battery_Inside_display_image.y,
-                         Battery_Inside_display_image.width,
-                         Battery_Inside_display_image.height, TFT_BLACK);
-            RGB percolor;
-            percolor.r = 255 - (255 * batteryLevel) / 100;
-            percolor.g = (255 * batteryLevel) / 100;
-            percolor.b = 0;
-            percolor.CalculateColor();
-            // Print the battery level in the screen
-            tft.fillRect(Battery_Inside_display_image.x,
-                         Battery_Inside_display_image.y,
-                         static_cast<int>(Battery_Inside_display_image.width * (batteryLevel / 100.0f)),
-                         Battery_Inside_display_image.height, percolor.color);
-
-            // Reset the font to the default
-            tft.setFreeFont(NULL);
-            tft.setTextSize(1);
 
             // Update the bleKeyboard battery level
             bleKeyboard.setBatteryLevel(batteryLevel);
         }
 
-        // Check if the leds are enabled
-        if (*SubMenuLedsVar[_EnableLeds] != 0 && !Sleeping)
-        {
-            // Check for special functions like led control
-            if (*SubMenuLedsVar[_LedsMode] != 0)
-            {
-                // Check if the led mode is white
-                if (*SubMenuLedsVar[_LedsMode] == 1)
-                {
-                    // Show white color
-                    float brightness = (*SubMenuBrightnessVar[_BrightnessLeds] / 100.0f);
-                    for (int i = 0; i < NUMBER_OF_LEDS; i++)
-                    {
-                        RgbLED.setPixelColor(i, (int)(255 * brightness),
-                                             (int)(255 * brightness),
-                                             (int)(255 * brightness));
-                    }
-                    if (*SubMenuLedsVar[_EnableLeds] == 0)
-                    {
-                        RgbLED.clear();
-                    }
-                    RgbLED.show();
-                }
-                // Check if the led mode is rainbow
-                if (*SubMenuLedsVar[_LedsMode] == 2)
-                {
-                    // Check if the led mode is rainbow
-                    rainbowEffect(RgbLED);
-                }
-            }
-        }
+        // Leds effects (static, white, rainbow, reactive, breathing, battery)
+        updateLeds();
 
-        // Connection logic to update the connection status
-        if (*SubMenuConnectionVar[_PreferenceUSB] && connectionChanged && !Sleeping)
+        // Detect USB/BLE connections and choose where the keys are sent
+        usbHealthCheck();
+        updateConnectionState();
+
+        // Send the queued Bluetooth reports (they are spaced to not lose any, without blocking)
+        bleKeyboard.task();
+
+        // Caps Lock / Num Lock indicators, macro recording and charging
+        statusBarUpdate();
+
+        // Connection logic to update the connection icon (shows the link that is being used)
+        bool showUSBIcon = (activeOutput == OutputUSB) || (activeOutput == OutputNone && !isBluetoothOn);
+        if (showUSBIcon && connectionChanged && !Sleeping)
         {
             tft.fillRect(BLE_display_image.x,
                          BLE_display_image.y,
@@ -531,17 +448,6 @@ void loop()
             // Display OFF
             analogWrite(BLK_SCREEN, LOW);
             displayChanged = false;
-        }
-
-        if(bleKeyboard.isConnected() && !isBLEConnected)
-        {
-            isBLEConnected = true;
-            connectionChanged = true;
-        }
-        else if(!bleKeyboard.isConnected() && isBLEConnected)
-        {
-            isBLEConnected = false;
-            connectionChanged = true;
         }
 
         if(Sleeping && goingToSleep && displayChanged)
@@ -631,28 +537,27 @@ void loop()
                     }
 
                     // Function to set configuration of the keyboard (check BLEEnabled)
+                    // Bluetooth is started/stopped/changed of device here, without restarting the keyboard
                     if (!BLEEnabled && isBluetoothOn)
                     {
 #ifdef DEBUG
                         Serial.println("BLE Keyboard Stopped FN 1");
 #endif
                         bleKeyboard.end();
-                        //TURN OFF THE BLUETOOTH
-                        btStop();
                         isBluetoothOn = false;
+                        connectionChanged = true;
                     }
-                    else if (BLEEnabled && !isBluetoothOn)
+                    else if (BLEEnabled && (!isBluetoothOn || bleKeyboard.getSlot() != BleDevice))
                     {
 #ifdef DEBUG
                         Serial.println("BLE Keyboard Started FN 1");
 #endif
-                        btStart();
+                        bleKeyboard.end(); // Only does something when changing of device
+                        bleKeyboard.setSlot(BleDevice);
                         bleKeyboard.begin();
+                        bleKeyboard.setBatteryLevel(batteryLevel);
                         isBluetoothOn = true;
-
-                        // Restart Esp32S3
-                        // TODO: Try other way to start the BLE without restart
-                        ESP.restart();
+                        connectionChanged = true;
                     }
                 }
                 WorkingModeKeyboard(tft, bleKeyboard, Keyboard, isBLEConnected, isUSBConnected);
@@ -675,14 +580,8 @@ void loop()
                                   DisplaydFN_display_image.height,
                                   image_DisplaydFN, 0);
                     interrupted_FN = false;
-                    if (isUSBConnected)
-                    {
-                        Keyboard.releaseAll();
-                    }
-                    else
-                    {
-                        bleKeyboard.releaseAll();
-                    }
+                    // Do not leave any key pressed in the PC while we are in the menu
+                    releaseAllOutputs();
 
                     // Erase all the screen and print the general display
                     printGeneralDisplay(tft);

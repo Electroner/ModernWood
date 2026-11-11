@@ -87,14 +87,64 @@ Y varias paginas para datos concretos como funciones en eagle,ayuda con el bootl
 -   [Compra de los componentes](https://lcsc.com/)
 -   [Corte de metacrilato (Tienda Local)](https://ecoplasticlaser.com/)
 
-## Actualizar las librerias
+## Funciones
 
-> [!IMPORTANT]  
-> Si las librerias se actualizan en PlatformIO:
+### Capa de Ctrl derecho: multimedia y macros
+
+Manteniendo pulsado **Ctrl derecho** y pulsando otra tecla se ejecuta una acción (por USB o Bluetooth):
+
+| Tecla | Acción | Tecla | Acción | Tecla | Acción |
+|-------|--------|-------|--------|-------|--------|
+| F1 | Play / Pausa | F5 | Silenciar | F9 | Correo |
+| F2 | Stop | F6 | Volumen - | F10 | Navegador |
+| F3 | Pista anterior | F7 | Volumen + | F11 | Mi PC |
+| F4 | Pista siguiente | F8 | Calculadora | F12 | Buscar |
+| Esc | Grabar macro | ImpPant | Macro 1 | Bloq Despl / Pausa | Macro 2 / 3 |
+
+Ctrl derecho sigue funcionando como Ctrl normal con el resto de teclas (Ctrl+C, Ctrl+flechas...). Para los atajos con Ctrl + F (Ctrl+F4, Ctrl+F5...) usa el Ctrl izquierdo.
+
+**Macros:** `Ctrl dcho + Esc` empieza a grabar (los bordes de los indicadores de Bloq Mayús/Num se ponen rojos), se escribe lo que se quiera y `Ctrl dcho + ImpPant / Bloq Despl / Pausa` lo guarda en la macro 1 / 2 / 3. Fuera de la grabación, esas mismas combinaciones reproducen la macro. `Ctrl dcho + Esc` otra vez cancela la grabación. Las macros se guardan en el teclado.
+
+La tecla de capa (`LAYER_KEY`) y la tabla de acciones por defecto (`DEFAULT_LAYER`) están en `ModernWood/include/Layer.h`.
+
+### Pantalla
+
+- **Bloq Mayús / Bloq Num:** dos indicadores en la barra superior (flecha y N) que se iluminan con el estado que manda el PC.
+- **Carga:** se dibuja un rayo sobre la batería mientras está cargando (pin CHRG del TP4056).
+- **Idioma:** el menú puede mostrarse en inglés o en español (Config → Language / Idioma).
+
+### LEDs
+
+Modos: Color, Blanco, Arcoiris, **Reactivo** (se iluminan al teclear), **Respirar** y **Batería** (de rojo a verde según la carga). "Velocidad Leds" ajusta los modos animados.
+
+### Conexión
+
+- **USB con N-Key Rollover:** se pueden pulsar todas las teclas que se quiera a la vez. Por Bluetooth el límite sigue siendo de 6.
+- **Bluetooth:** se activa y desactiva desde el menú sin reiniciar el teclado. **Por seguridad no se guarda: el teclado siempre arranca con el Bluetooth apagado** y hay que activarlo cada vez.
+- **3 dispositivos Bluetooth:** "Dispositivo Ble" 1 / 2 / 3. Cada uno aparece como un aparato distinto ("ModernWood", "ModernWood 2", "ModernWood 3") con su propio emparejamiento.
+- **Activar Teclado:** si se desactiva, el teclado deja de enviar teclas (FN y el menú siguen funcionando).
+
+## Compilar y flashear
+
+El proyecto es de [PlatformIO](https://platformio.org/) y está en la carpeta `ModernWood`:
+
 ```
-Cambiar 
-#include <User_Setup.h> // en User_Setup_Select.h a:
+pio run -d ModernWood             # compilar
+pio run -d ModernWood -t upload   # compilar y flashear
+```
 
-//#include <User_Setup.h>
-#include <../TFT_eSPI_Setups/Setup_ST7735_ESP80x160.h>
+La configuración de la pantalla (TFT_eSPI, ST7735 80x160) está en los `build_flags` de `platformio.ini`, así que ya **no** hace falta modificar `User_Setup_Select.h` de la librería cuando se actualiza.
+
+**Modo actualización:** en el menú Info/Help → "Update Mode" el teclado se reinicia en modo descarga, listo para flashear por USB sin usar el botón BOOT. Para salir sin flashear, pulsa el botón RESET de la placa (el más cercano a la pantalla).
+
+En la carpeta `ModernWood/bin` está el firmware ya compilado. Solo se escribe la aplicación:
+
+```
+python3 -m esptool --chip esp32s3 write_flash 0x10000 ModernWood/bin/firmware.bin
+```
+
+**Linux:** ModemManager puede reiniciar el teclado al sondear su puerto serie durante el arranque. Para que lo ignore:
+
+```
+echo 'ATTRS{idVendor}=="303a", ENV{ID_MM_DEVICE_IGNORE}="1"' | sudo tee /etc/udev/rules.d/99-espressif-no-modemmanager.rules && sudo udevadm control --reload-rules
 ```
