@@ -257,7 +257,7 @@ void showStaticLedsColor()
 	{
 		RgbLED.clear();
 	}
-	RgbLED.show();
+	ledsShow();
 }
 
 // ################################################## BATTERY ##################################################
@@ -358,8 +358,11 @@ void wakeupHandler()
 	// To ensure that the device does not enter power saving mode again
 	lastKeyPressTime = millis();
 
-	// Turn on the screen
-	analogWrite(BLK_SCREEN, (int)(*SubMenuBrightnessVar[_BrightnessDisplay] * 2.55));
+	// Turn on the screen (only if it is enabled, or the menu is open)
+	if (DisplayEnabled || !WorkingAsKeyboard)
+	{
+		analogWrite(BLK_SCREEN, (int)(*SubMenuBrightnessVar[_BrightnessDisplay] * 2.55));
+	}
 
 	// Turn on the RGB LEDs
 	showStaticLedsColor();
@@ -413,41 +416,71 @@ void initKeyboardOutputs(BleKeyboard &bleKeyboard, USBHIDKeyboard &Keyboard, USB
 }
 
 // ---------------------------------------------- USB recovery ----------------------------------------------
+// The keyboard usually stays powered while the PC is off (5V standby on the USB port), so it never sees
+// a real disconnection and sometimes the PC does not enumerate it again when it boots (it had to be
+// unplugged). To avoid it the keyboard does a "virtual unplug" (USB soft disconnect + connect):
+//  - When the PC turns off: the USB is suspended without remote wakeup (a sleeping PC allows the
+//    keyboard to wake it up, a PC that is off does not) -> the next boot finds a "just plugged" keyboard.
+//  - When the PC boots and does not enumerate the keyboard again (it worked before).
+//  - When a key is pressed and the USB can not send it.
 
-static bool usbWasEverMounted = false;		   // Only recover a link that has worked before (not a USB charger)
-static unsigned long usbUnmountedSince = 0;	   // 0 = mounted
+static bool usbWasEverMounted = false;		 // Only recover a link that has worked before (not a USB charger)
+static unsigned long usbUnmountedSince = 0;	 // 0 = mounted
+static unsigned long usbSuspendedSince = 0;	 // 0 = not suspended
+static bool usbOffReconnectDone = false;	 // Only one virtual unplug each time the PC turns off
 static unsigned long usbLastReconnect = 0;
-static unsigned long usbKeyFailedSince = 0;	   // 0 = no key pending to be sent
+static unsigned long usbDetachedAt = 0;		 // != 0 while the keyboard is "unplugged"
+static unsigned long usbKeyFailedSince = 0;	 // 0 = no key pending to be sent
 static uint8_t usbKeyRecoveryAttempts = 0;
+static volatile bool usbWakeupArmed = false; // The PC is suspended and allows the keyboard to wake it up
 
-// The same as unplugging and plugging the cable again
+static void usbEventHandler(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+	if (id == ARDUINO_USB_SUSPEND_EVENT && data != nullptr)
+	{
+		usbWakeupArmed = ((arduino_usb_event_data_t *)data)->suspend.remote_wakeup_en;
+	}
+	else if (id == ARDUINO_USB_RESUME_EVENT || id == ARDUINO_USB_STARTED_EVENT || id == ARDUINO_USB_STOPPED_EVENT)
+	{
+		usbWakeupArmed = false;
+	}
+}
+
+void usbRecoveryInit()
+{
+	USB.onEvent(usbEventHandler);
+}
+
+static unsigned long nonZeroMillis()
+{
+	unsigned long now = millis();
+	return now ? now : 1;
+}
+
+// The same as unplugging the cable. It is plugged again from usbHealthCheck() (without blocking the keys)
 static void usbSoftReconnect()
 {
 	releaseAllOutputs();
 	tud_disconnect();
-	delay(USB_RECOVERY_DETACH_MS);
-	tud_connect();
-	usbLastReconnect = millis();
+	usbDetachedAt = nonZeroMillis();
+	usbLastReconnect = usbDetachedAt;
+	usbKeyFailedSince = 0;
 }
 
 // A key had to be sent over USB but the PC is not listening (suspended or not ready)
 static void usbKeyNotSent()
 {
+	// If the PC is sleeping and allows it, the key wakes it up (like a normal keyboard)
+	if (tud_suspended())
+	{
+		tud_remote_wakeup();
+	}
 #if !USB_RECOVERY_ENABLED
 	return;
 #endif
 	if (usbKeyFailedSince == 0)
 	{
-		usbKeyFailedSince = millis();
-		if (usbKeyFailedSince == 0)
-		{
-			usbKeyFailedSince = 1;
-		}
-		// If the PC is sleeping and allows it, the key wakes it up (like a normal keyboard)
-		if (tud_suspended())
-		{
-			tud_remote_wakeup();
-		}
+		usbKeyFailedSince = nonZeroMillis();
 	}
 }
 
@@ -457,7 +490,20 @@ void usbHealthCheck()
 	return;
 #endif
 	unsigned long now = millis();
+
+	// Plug the keyboard again after a virtual unplug
+	if (usbDetachedAt != 0)
+	{
+		if (now - usbDetachedAt >= USB_RECOVERY_DETACH_MS)
+		{
+			usbDetachedAt = 0;
+			tud_connect();
+		}
+		return;
+	}
+
 	bool mounted = tud_mounted();
+	bool suspended = tud_suspended();
 
 	if (mounted)
 	{
@@ -466,7 +512,20 @@ void usbHealthCheck()
 	}
 	else if (usbUnmountedSince == 0)
 	{
-		usbUnmountedSince = now ? now : 1;
+		usbUnmountedSince = nonZeroMillis();
+	}
+
+	if (suspended)
+	{
+		if (usbSuspendedSince == 0)
+		{
+			usbSuspendedSince = nonZeroMillis();
+		}
+	}
+	else
+	{
+		usbSuspendedSince = 0;
+		usbOffReconnectDone = false;
 	}
 
 	if (tud_ready())
@@ -477,7 +536,16 @@ void usbHealthCheck()
 		return;
 	}
 
-	// 1) The PC rebooted and did not enumerate us again
+	// 1) The PC turned off (suspended and it can not be woken up by the keyboard)
+	if (mounted && suspended && !usbWakeupArmed && !usbOffReconnectDone &&
+		now - usbSuspendedSince > USB_RECOVERY_PC_OFF_MS)
+	{
+		usbOffReconnectDone = true;
+		usbSoftReconnect();
+		return;
+	}
+
+	// 2) The PC booted and did not enumerate us again
 	if (usbWasEverMounted && !mounted &&
 		now - usbUnmountedSince > USB_RECOVERY_UNMOUNTED_MS &&
 		now - usbLastReconnect > USB_RECOVERY_RETRY_MS)
@@ -486,16 +554,21 @@ void usbHealthCheck()
 		return;
 	}
 
-	// 2) The user is typing but the USB can not send
-	if (usbKeyFailedSince != 0 && now - usbKeyFailedSince > USB_RECOVERY_KEY_MS)
+	// 3) The user is typing but the USB can not send (a sleeping PC gets more time to wake up)
+	unsigned long keyTimeout = usbWakeupArmed ? USB_RECOVERY_WAKE_KEY_MS : USB_RECOVERY_KEY_MS;
+	if (usbKeyFailedSince != 0 && now - usbKeyFailedSince > keyTimeout)
 	{
 		usbKeyFailedSince = 0;
-		if (usbKeyRecoveryAttempts >= USB_RECOVERY_MAX_KEY_ATTEMPTS)
+		if (usbKeyRecoveryAttempts >= USB_RECOVERY_MAX_KEY_ATTEMPTS && !isBluetoothOn)
 		{
-			// The USB stack did not recover: restart the keyboard (like unplugging the cable)
+			// The USB stack did not recover: restart the keyboard (like unplugging the cable).
+			// Not with Bluetooth on: it would be switched off (it always starts disabled)
 			ESP.restart();
 		}
-		usbKeyRecoveryAttempts++;
+		if (usbKeyRecoveryAttempts < 255)
+		{
+			usbKeyRecoveryAttempts++;
+		}
 		usbSoftReconnect();
 	}
 }
@@ -530,6 +603,50 @@ void updateConnectionState()
 		isBLEConnected = ble;
 		activeOutput = target;
 		connectionChanged = true;
+	}
+}
+
+// ---------------------------------------------- PC off / asleep ----------------------------------------------
+
+static bool hostOff = false;			  // Debounced state
+static bool hostOffRaw = false;			  // Last reading
+static unsigned long hostOffRawSince = 0; // When the last reading started
+
+void hostPowerCheck()
+{
+#if !HOST_OFF_SLEEP_ENABLED
+	return;
+#endif
+	unsigned long now = millis();
+	bool off = !tud_mounted() || tud_suspended();
+
+	if (off != hostOffRaw)
+	{
+		hostOffRaw = off;
+		hostOffRawSince = now;
+	}
+
+	if (!off && hostOff)
+	{
+		// The PC is on again (or woke up): screen and leds back on at once
+		hostOff = false;
+		if (Sleeping || goingToSleep)
+		{
+			goingToSleep = false;
+		}
+		return;
+	}
+
+	if (off && !hostOff && now - hostOffRawSince >= HOST_OFF_DEBOUNCE_MS)
+	{
+		hostOff = true;
+	}
+
+	// While the PC is off the screen turns off when the keys are not used (a key shows it again)
+	if (hostOff && !isBluetoothOn && !Sleeping && !goingToSleep &&
+		now - lastKeyPressTime >= HOST_OFF_IDLE_MS)
+	{
+		goingToSleep = true;
 	}
 }
 
@@ -900,6 +1017,35 @@ void WorkingModeKeyboard(TFT_eSPI &tft, BleKeyboard &bleKeyboard, USBHIDKeyboard
 	}
 }
 
+// Info/Help -> Info + Enter: firmware version (any menu key goes back to the submenu)
+static bool showingInfo = false;
+
+static void printVersionInfo(TFT_eSPI &tft)
+{
+	int x = General_Screen_display.x;
+	int y = General_Screen_display.y;
+	int w = tft.width();
+	tft.fillRect(x, y, w - x, General_Screen_display.height, TFT_BLACK);
+
+	tft.setTextSize(2);
+	tft.setTextColor(TFT_WHITE, TFT_BLACK);
+	tft.setCursor((w - tft.textWidth("ModernWood")) / 2, y + 4);
+	tft.print("ModernWood");
+
+	tft.setTextSize(1);
+	String version = String("Version ") + FIRMWARE_VERSION;
+	tft.setTextColor(TFT_GREEN, TFT_BLACK);
+	tft.setCursor((w - tft.textWidth(version)) / 2, y + 26);
+	tft.print(version);
+
+	const char *hint = tr("Press any key", "Pulsa una tecla");
+	tft.setTextColor(TFT_DARKGREY, TFT_BLACK);
+	tft.setCursor((w - tft.textWidth(hint)) / 2, y + 42);
+	tft.print(hint);
+
+	tft.setTextColor(TFT_WHITE);
+}
+
 void WorkingModeDisplay(TFT_eSPI &tft, BleKeyboard &bleKeyboard, USBHIDKeyboard &Keyboard, bool volatile &isBLEConnected, bool volatile &isUSBConnected)
 {
 	bool SwicthFastState;
@@ -995,6 +1141,22 @@ void WorkingModeDisplay(TFT_eSPI &tft, BleKeyboard &bleKeyboard, USBHIDKeyboard 
 	bool config_option_selected = false; // Check if the option is selected to be configured
 	int old_option_selected = option_selected;
 
+	// The version screen is closed by any menu key (the key is only used for that)
+	if (showingInfo && InMenu)
+	{
+		showingInfo = false;
+	}
+	if (showingInfo && (MenuPressed[ArrRight] || MenuPressed[ArrLeft] || MenuPressed[ArrDown] ||
+						MenuPressed[ArrUp] || MenuPressed[ArrEnter] || MenuPressed[ArrEsc]))
+	{
+		MenuPressed[ArrRight] = MenuPressed[ArrLeft] = MenuPressed[ArrDown] = false;
+		MenuPressed[ArrUp] = MenuPressed[ArrEnter] = MenuPressed[ArrEsc] = false;
+		showingInfo = false;
+		printGeneralDisplay(tft);
+		printSubMenuOptionNumber(tft, option_selected, option_selected_submenu, true);
+		return;
+	}
+
 	// if right arrow key is pressed
 	if (MenuPressed[ArrRight])
 	{
@@ -1065,6 +1227,11 @@ void WorkingModeDisplay(TFT_eSPI &tft, BleKeyboard &bleKeyboard, USBHIDKeyboard 
 			// Erase the screen of the menu only (Config menu is the first one)
 			printGeneralDisplay(tft);
 			changed_option_subMenu = true;
+		}
+		else if (option_selected == MenuInfoHelp && option_selected_submenu == _Info)
+		{
+			printVersionInfo(tft);
+			showingInfo = true;
 		}
 
 		InMenu = false;
@@ -1579,7 +1746,7 @@ void rainbowEffect(Adafruit_NeoPixel &leds)
 			RGB color(hue, 1.0, brightness); // Hue, Saturation, Brightness
 			leds.setPixelColor(i, leds.Color(color.r, color.g, color.b));
 		}
-		leds.show();
+		ledsShow();
 	}
 }
 

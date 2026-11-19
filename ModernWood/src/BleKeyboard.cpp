@@ -125,6 +125,12 @@ void BleKeyboard::begin(void)
   BLEDevice::init(name);
 
 #if defined(USE_NIMBLE)
+  // A keyboard is used at 1-2 m: 0 dBm is enough and every transmission takes much less current
+  NimBLEDevice::setPower(ESP_PWR_LVL_N0, ESP_BLE_PWR_TYPE_DEFAULT);
+  NimBLEDevice::setPower(ESP_PWR_LVL_N0, ESP_BLE_PWR_TYPE_ADV);
+#endif
+
+#if defined(USE_NIMBLE)
   if (slot == 0) {
     // Slot 1 keeps the public address, so existing pairings keep working
     NimBLEDevice::setOwnAddrType(BLE_OWN_ADDR_PUBLIC);

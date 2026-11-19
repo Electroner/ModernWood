@@ -1,5 +1,6 @@
 #include <ModernWood.h>
 #include <Macros.h>
+#include "esp_system.h"
 
 // ################################################## STATUS BAR ##################################################
 // Top bar of the display, between the FN icon and the battery icon:
@@ -123,6 +124,47 @@ void statusBarDrawBattery()
     {
         drawChargingBolt();
     }
+}
+
+// Shown at boot (2 s) only when the keyboard did not start normally
+void showResetReason()
+{
+    const char *line1 = nullptr;
+    const char *line2 = nullptr;
+    switch (esp_reset_reason())
+    {
+    case ESP_RST_BROWNOUT:
+        line1 = tr("Restart: power drop", "Reinicio: falta tension");
+        line2 = tr("Use the battery or", "Usa la bateria o");
+        break;
+    case ESP_RST_PANIC:
+        line1 = tr("Restart: firmware crash", "Reinicio: fallo firmware");
+        break;
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT:
+        line1 = tr("Restart: blocked (WDT)", "Reinicio: bloqueo (WDT)");
+        break;
+    default:
+        return;
+    }
+
+    tft.setFreeFont(NULL);
+    tft.setTextSize(1);
+    tft.setTextColor(TFT_ORANGE, TFT_BLACK);
+    tft.setCursor(General_Screen_display.x + 2, General_Screen_display.y + 10);
+    tft.print(line1);
+    if (line2 != nullptr)
+    {
+        tft.setTextColor(TFT_WHITE, TFT_BLACK);
+        tft.setCursor(General_Screen_display.x + 2, General_Screen_display.y + 24);
+        tft.print(line2);
+        tft.setCursor(General_Screen_display.x + 2, General_Screen_display.y + 34);
+        tft.print(tr("the power mod (README)", "el mod. de alimentacion"));
+    }
+    delay(2000);
+    printGeneralDisplay(tft);
+    tft.setTextColor(TFT_WHITE, TFT_BLACK);
 }
 
 void statusBarInit()

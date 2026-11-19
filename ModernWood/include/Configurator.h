@@ -30,7 +30,6 @@
 #define CFG_PACKET_SIZE 63
 #define CFG_MAGIC 'M'
 #define CFG_PROTOCOL_VERSION 1
-#define FIRMWARE_VERSION "2.0"
 
 #define CMD_HELLO 0x01
 #define CMD_GET_ROW 0x02

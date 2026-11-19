@@ -137,7 +137,16 @@ La configuración de la pantalla (TFT_eSPI, ST7735 80x160) está en los `build_f
 
 **Modo actualización:** en el menú Info/Help → "Update Mode" el teclado se reinicia en modo descarga, listo para flashear por USB sin usar el botón BOOT. Para salir sin flashear, pulsa el botón RESET de la placa (el más cercano a la pantalla).
 
-En la carpeta `ModernWood/bin` está el firmware ya compilado. Solo se escribe la aplicación:
+**Script de flasheo (`flash.py`):** lánzalo y luego pon el teclado en "Update Mode" (o pulsa RESET). Detecta el puerto solo, reintenta si se corta y comprueba que el teclado arranca. Solo escribe la aplicación (0x10000), así que se conservan la configuración, las teclas y las macros. Necesita `pip3 install --user esptool`.
+
+```
+python3 flash.py                 # firmware recién compilado (si no hay, el de ModernWood/bin)
+python3 flash.py --bin           # firmware de ModernWood/bin
+python3 flash.py ruta/firmware.bin
+python3 flash.py --restore backup_modernwood.bin   # copia completa de la flash (lo borra todo, pide confirmación)
+```
+
+A mano, con esptool:
 
 ```
 python3 -m esptool --chip esp32s3 write_flash 0x10000 ModernWood/bin/firmware.bin

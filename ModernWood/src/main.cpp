@@ -11,6 +11,9 @@
 
 void setup()
 {
+    // Lower consumption: the ESP32 runs at 80 MHz instead of 240 MHz
+    setCpuFrequencyMhz(CPU_FREQUENCY_MHZ);
+
     // Load the all User Preferences configuration from the EEPROM
     configurationModernWood.begin("MWConfig", false);
     loadUserConfiguration();
@@ -141,6 +144,9 @@ void setup()
     // Caps Lock / Num Lock indicators (where the battery % was), macro REC and charging bolt
     statusBarInit();
 
+    // If the last restart was not normal (power loss, crash), say it before showing the menu
+    showResetReason();
+
     // MENU
     // configuration icons
     for (int i = 0; i < 6; i++)
@@ -203,6 +209,10 @@ void loop()
     MediaKeys.begin();
     ConfigChannel.begin();
     configuratorInit(ConfigChannel);
+    // Detects when the PC turns off / boots to restart the USB connection
+    usbRecoveryInit();
+    // Remote wakeup: a key press wakes the PC from sleep (like a normal keyboard)
+    USB.usbAttributes(TUSB_DESC_CONFIG_ATT_SELF_POWERED | TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP);
     USB.begin();
 
     //Release all keys
@@ -346,6 +356,9 @@ void loop()
 #endif
             }
         }
+        // PC off or asleep -> screen and leds off; PC on -> back on
+        hostPowerCheck();
+
         if (goingToSleep && !Sleeping)
         {
             // Call the function to go to sleep
@@ -561,7 +574,11 @@ void loop()
 #endif
                         bleKeyboard.end(); // Only does something when changing of device
                         bleKeyboard.setSlot(BleDevice);
+                        // The radio start (calibration) has the biggest current peak: leds off meanwhile
+                        RgbLED.clear();
+                        RgbLED.show();
                         bleKeyboard.begin();
+                        ledsDirty = true; // The leds come back with the next updateLeds()
                         bleKeyboard.setBatteryLevel(batteryLevel);
                         isBluetoothOn = true;
                         connectionChanged = true;

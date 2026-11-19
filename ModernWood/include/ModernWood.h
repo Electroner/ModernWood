@@ -73,11 +73,28 @@ extern bool ledsDirty;
 // Paint the leds with the configured static color (or clear them if they are disabled)
 void showStaticLedsColor();
 
+// The 10 WS2812B are powered from the 3.3V regulator (ME6211, 500 mA) like the ESP32. At full white
+// they would take ~600 mA, so the total leds current is limited (less while Bluetooth is on).
+#define LED_CHANNEL_MAX_MA 20          // Current of one color channel at 255
+#define LED_CURRENT_BUDGET_MA 250      // Maximum leds current
+#define LED_CURRENT_BUDGET_BLE_MA 120  // Maximum leds current with Bluetooth on (radio current peaks)
+
+// RgbLED.show() applying the current limit (use it always instead of RgbLED.show())
+void ledsShow();
+
 // Runs the current leds mode (call it from the main loop)
 void updateLeds();
 
 // Notifies the leds that a key has been pressed (reactive mode)
 void ledsOnKeyPress();
+
+// ################################################## POWER ##################################################
+
+// 80 MHz is the minimum that Bluetooth allows and it is plenty for the keyboard (saves ~30-40 mA)
+#define CPU_FREQUENCY_MHZ 80
+
+// Shows on the display why the keyboard restarted if it was not a normal start (power loss, crash...)
+void showResetReason();
 
 // ################################################## BATTERY ##################################################
 
@@ -164,17 +181,33 @@ void statusBarUpdate();
 void statusBarDrawBattery();
 
 // USB recovery. When the keyboard stays powered while the PC is off (5V standby on the USB port),
-// it never sees a disconnection and the USB stack may not recover when the PC boots again.
-// In that case the keyboard does a "virtual unplug" (USB soft disconnect + connect).
-#define USB_RECOVERY_ENABLED 0         // 0 = disabled (previous behaviour)
+// it never sees a disconnection and sometimes the PC does not enumerate it again when it boots.
+// The keyboard does a "virtual unplug" (USB soft disconnect + connect) when the PC turns off,
+// when the PC boots and does not enumerate it, and when a key can not be sent.
+#define USB_RECOVERY_ENABLED 1
+#define USB_RECOVERY_PC_OFF_MS 5000     // Suspended (without remote wakeup) this long -> the PC is off
 #define USB_RECOVERY_UNMOUNTED_MS 3000  // Was enumerated and has not been enumerated again for this long
 #define USB_RECOVERY_RETRY_MS 10000     // Time between reconnections while still not enumerated
 #define USB_RECOVERY_KEY_MS 1000        // A key was pressed but USB could not send for this long
+#define USB_RECOVERY_WAKE_KEY_MS 5000   // The same, while the PC is waking up from sleep
 #define USB_RECOVERY_DETACH_MS 300      // Time the keyboard stays "unplugged" so the PC notices it
 #define USB_RECOVERY_MAX_KEY_ATTEMPTS 3 // Failed reconnections (triggered by keys) before restarting the ESP32
 
+// Call it before USB.begin()
+void usbRecoveryInit();
 // Call it from the main loop
 void usbHealthCheck();
+
+// PC off / asleep. The USB tells it: the PC stops talking to the keyboard (USB suspended) or does
+// not enumerate it. Then the screen and the leds are turned off (energy save mode) and they come
+// back when the PC is on again. A key press shows the screen while the PC is off (to use the menu).
+// With Bluetooth on nothing is turned off: the keyboard may be in use with another device.
+#define HOST_OFF_SLEEP_ENABLED 1
+#define HOST_OFF_DEBOUNCE_MS 3000 // The PC has to be off this long (it reconnects several times while booting)
+#define HOST_OFF_IDLE_MS 15000    // Without key presses this long while the PC is off -> screen off
+
+// Call it from the main loop
+void hostPowerCheck();
 
 // ################################################## DISPLAY ##################################################
 
@@ -252,6 +285,9 @@ extern unsigned long Debounce[KEYBOARDHEIGHT][KEYBOARDWIDTH];
 
 //Config And menu
 enum KeysDistribution {ArrEnter, ArrUp, ArrLeft, ArrDown, ArrRight, ArrEsc};
+// Firmware version (shown with Enter on Info/Help -> Info, and sent to the web configurator)
+#define FIRMWARE_VERSION "1.1"
+
 enum Menus {MenuConfig, MenuBrightness, MenuLeds, MenuEnergy, MenuConnection, MenuInfoHelp};
 
 //Size of the Submenus (number of options, the last one is the size of the submenu, and has to be the last one)

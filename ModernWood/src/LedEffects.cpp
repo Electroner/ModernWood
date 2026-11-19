@@ -15,6 +15,28 @@ void ledsOnKeyPress()
     reactiveLevel = 1.0f;
 }
 
+void ledsShow()
+{
+    uint8_t *pixels = RgbLED.getPixels();
+    uint16_t bytes = RgbLED.numPixels() * 3;
+    uint32_t sum = 0;
+    for (uint16_t i = 0; i < bytes; i++)
+    {
+        sum += pixels[i];
+    }
+    uint32_t budget = isBluetoothOn ? LED_CURRENT_BUDGET_BLE_MA : LED_CURRENT_BUDGET_MA;
+    uint32_t current = sum * LED_CHANNEL_MAX_MA / 255;
+    if (current > budget)
+    {
+        // Scale every channel down so the total stays inside the budget
+        for (uint16_t i = 0; i < bytes; i++)
+        {
+            pixels[i] = (uint8_t)((pixels[i] * budget) / current);
+        }
+    }
+    RgbLED.show();
+}
+
 static void fillLeds(float r, float g, float b)
 {
     for (int i = 0; i < NUMBER_OF_LEDS; i++)
@@ -23,7 +45,7 @@ static void fillLeds(float r, float g, float b)
                              (uint8_t)constrain(g, 0.0f, 255.0f),
                              (uint8_t)constrain(b, 0.0f, 255.0f));
     }
-    RgbLED.show();
+    ledsShow();
 }
 
 void updateLeds()
